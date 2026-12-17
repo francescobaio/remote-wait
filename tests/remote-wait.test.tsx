@@ -130,6 +130,24 @@ test('a log is read on from where the last check stopped', async ($, on) => {
   expect(w.prompts[0]).toContain('the log has the line: RUN COMPLETE')
 })
 
+test('the band shows each wait, and Cancel ends it', async ($, on) => {
+  const w = await world($, on, [ok(`${MARK} exists 0`)])
+  await wait($, { host: 'vm', kind: 'file_exists', path: '/done', label: 'E6 run' })
+  const ui = await $.ui.mount({
+    plugin: 'remote-wait',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    requestId: 'band',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 100, scroll: { offset: 0, bodyRows: 10 }, view: {} },
+  })
+  expect((await ui.find({ type: 'Text', text: /^E6 run$/ }))?.text).toBe('E6 run')
+  await ui.press({ key: 'cancel-w1' })
+  await w.clock.advance(600_000)
+  expect(w.scripts).toHaveLength(1)
+  expect(w.prompts).toHaveLength(0)
+  await ui.unmount()
+})
+
 test('wait_cancel and wait_list', async ($, on) => {
   await world($, on, [ok(`${MARK} exists 0`)])
   await wait($, { host: 'vm', kind: 'file_exists', path: '/a', label: 'A' })

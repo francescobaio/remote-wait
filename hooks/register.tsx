@@ -6,6 +6,10 @@ import { describe, duration, judge, script, type Verdict } from './checks'
 
 const waits = atom({ plugin: 'remote-wait', key: 'waits' } as const, [] as RemoteWait[])
 const seq = atom({ plugin: 'remote-wait', key: 'seq' } as const, 0)
+/** The time the band draws with, moved on every second while a wait runs. */
+const clockNow = atom({ plugin: 'remote-wait', key: 'now' } as const, 0)
+
+const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 
 const TICK_MS = 5_000
 const CHECK_TIMEOUT_MS = 120_000
@@ -331,6 +335,13 @@ export const register: Register = on => {
     $.clock.every(TICK_MS, () => {
       void tick($)
     })
+    $.clock.every(1000, () => {
+      void (async () => {
+        if ((await read($, waits)).length === 0) return
+        const t = await $.clock.now()
+        await update($, clockNow, () => t)
+      })()
+    })
     return next(e)
   })
 
@@ -347,4 +358,36 @@ export const register: Register = on => {
   })
 
   on('tool.run', { tool: 'mcp__remote-wait__wait_list' }, async $ => text(listText(await read($, waits), await $.clock.now())))
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const list = await read($, waits)
+    if (list.length === 0 || e.props.hasSurvey) return next(e)
+    const now = Math.max(await read($, clockNow), await $.clock.now())
+    const { Box, Button, Text } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column">
+        {list.map(w => {
+          const failing = w.failingSince !== undefined
+          const state = failing
+            ? `no usable answer for ${duration(now - (w.failingSince ?? now))}: ${w.failNote}`
+            : (w.lastNote ?? 'first check…')
+          const nextIn = Math.max(0, Math.ceil((w.nextAt - now) / 1000))
+          return (
+            <Box gap="sm">
+              <Text color={failing ? 'warning' : 'success'}>{failing ? '⚠' : SPINNER[Math.floor(now / 1000) % SPINNER.length]}</Text>
+              <Text bold>{w.label}</Text>
+              <Text dimColor>{`${w.host} · ${duration(now - w.startedAt)}`}</Text>
+              <Box flexGrow={1} flexShrink={1}>
+                <Text color={failing ? 'warning' : undefined} wrap="truncate-end">
+                  {state}
+                </Text>
+              </Box>
+              <Text dimColor>{nextIn > 0 ? `next check ${nextIn} s` : 'checking…'}</Text>
+              <Button key={`cancel-${w.id}`} label="Cancel" onPress={() => update($, waits, l => l.filter(x => x.id !== w.id))} />
+            </Box>
+          )
+        })}
+      </Box>
+    )
+  })
 }

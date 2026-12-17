@@ -32,6 +32,6 @@ export type RemoteWait = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'remote-wait': { waits: RemoteWait[]; seq: number }
+    'remote-wait': { waits: RemoteWait[]; seq: number; now: number }
   }
 }
