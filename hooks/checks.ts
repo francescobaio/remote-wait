@@ -109,6 +109,17 @@ export function script(condition: RemoteWaitCondition, offset = 0, log?: RemoteW
         `printf '%s\\n' "$o" | tail -n 15 | sed 's/^/${MARK} out /'`,
       )
       break
+    case 'slurm_job':
+      // scontrol knows a job until a few minutes after it ends (MinJobAge);
+      // after that only sacct does, where accounting is on.
+      lines.push(
+        `j=${quote(condition.job_id)}`,
+        `o=$(scontrol show job -o "$j" 2>&1); r=$?`,
+        `echo "${MARK} src $r"`,
+        `printf '%s\\n' "$o" | sed 's/^/${MARK} sc /'`,
+        `if [ "$r" -ne 0 ]; then a=$(sacct -n -X -P -j "$j" -o JobID,State,ExitCode,Elapsed 2>&1); echo "${MARK} sar $?"; printf '%s\\n' "$a" | sed 's/^/${MARK} sa /'; fi`,
+      )
+      break
   }
   lines.push(`echo "${MARK} end"`)
   return `${lines.join('\n')}\n`
@@ -130,12 +141,12 @@ export type LogSeen = {
 export type Verdict =
   /** The check ran to its end and the condition holds. */
   | { kind: 'met'; detail: string; hostTime?: string; log?: LogSeen }
-  /** The check ran to its end and the condition does not hold yet. */
-  | { kind: 'not_yet'; note: string; hostTime?: string; offset?: number; log?: LogSeen }
+  /** The check ran to its end and the condition does not hold yet. `followLog` is a log the job names (a SLURM job's output). */
+  | { kind: 'not_yet'; note: string; hostTime?: string; offset?: number; log?: LogSeen; followLog?: string }
   /** The check ran but could not judge (a tool on the machine failed). */
   | { kind: 'problem'; note: string; hostTime?: string; log?: LogSeen }
-  /** A new line of the followed log matches its error regex. */
-  | { kind: 'failed'; detail: string; hostTime?: string; log: LogSeen }
+  /** The job failed: a new line of the followed log matches its error regex, or a SLURM job ended badly. */
+  | { kind: 'failed'; detail: string; hostTime?: string; log?: LogSeen }
   /** No complete answer: the connection or the shell failed. */
   | { kind: 'no_answer'; note: string; isPermanent: boolean }
 
@@ -319,6 +330,8 @@ function judgeCondition(
       if (busy.length === 0) return { kind: 'met', detail: `free: ${list} (limit ${limit} MB)`, hostTime }
       return { kind: 'not_yet', note: `busy: ${busy.map(g => `GPU ${g} ${used.get(g)} MB`).join(', ')}`, hostTime }
     }
+    case 'slurm_job':
+      return judgeSlurm(condition.job_id, get, all, hostTime)
     case 'command_succeeds': {
       const rc = get('rc')
       const output = all('out').join('\n').trim()
@@ -326,6 +339,75 @@ function judgeCondition(
       return { kind: 'not_yet', note: cut(`exit ${rc}${output ? `: ${lastLine(output)}` : ''}`, 120), hostTime }
     }
   }
+}
+
+/** A SLURM job, or one task of an array, as scontrol or sacct reports it. */
+type SlurmJob = { id: string; state: string; exit?: string; time?: string; reason?: string; node?: string; out?: string }
+
+/** States a job does not leave by itself, apart from COMPLETED. */
+const SLURM_BAD = new Set(['FAILED', 'CANCELLED', 'TIMEOUT', 'OUT_OF_MEMORY', 'NODE_FAIL', 'BOOT_FAIL', 'DEADLINE', 'PREEMPTED', 'REVOKED', 'SPECIAL_EXIT'])
+
+/** One line of `scontrol show job -o`. */
+function scontrolJob(line: string): SlurmJob | undefined {
+  const field = (key: string) => new RegExp(`(?:^| )${key}=(\\S*)`).exec(line)?.[1]
+  const id = field('JobId')
+  const state = field('JobState')
+  if (!id || !state) return undefined
+  const arrayJob = field('ArrayJobId')
+  const task = field('ArrayTaskId')
+  return {
+    id: arrayJob && task ? `${arrayJob}_${task}` : id,
+    state,
+    exit: field('ExitCode'),
+    time: field('RunTime'),
+    reason: field('Reason'),
+    node: field('NodeList'),
+    out: field('StdOut'),
+  }
+}
+
+function judgeSlurm(jobId: string, get: (key: string) => string | undefined, all: (key: string) => string[], hostTime: string | undefined): Verdict {
+  const fromScontrol = all('sc').map(scontrolJob).filter((j): j is SlurmJob => j !== undefined)
+  if (fromScontrol.length > 0) return slurmVerdict(jobId, fromScontrol, hostTime)
+  const said = lastLine(all('sc').join('\n'))
+  if (get('src') === '127') return { kind: 'problem', note: cut(`scontrol not found: is SLURM on the PATH of a non-interactive shell? (${said})`, 160), hostTime }
+  const fromSacct = all('sa')
+    .map(l => l.split('|'))
+    .filter(r => r.length >= 4 && /^\d/.test(r[0] ?? ''))
+    .map(([id = '', state = '', exit, time]) => ({ id, state, exit, time }))
+  if (get('sar') === '0' && fromSacct.length > 0) return slurmVerdict(jobId, fromSacct, hostTime)
+  if (/invalid job id/i.test(said)) {
+    const why = lastLine(all('sa').join('\n'))
+    return {
+      kind: 'met',
+      detail: `job ${jobId} is no longer known to the scheduler; its final state is unknown${why ? ` (sacct: ${cut(why, 100)})` : ''}`,
+      hostTime,
+    }
+  }
+  return { kind: 'problem', note: cut(`scontrol failed: ${said || `exit ${get('src')}`}`, 160), hostTime }
+}
+
+function slurmVerdict(jobId: string, jobs: SlurmJob[], hostTime: string | undefined): Verdict {
+  const stateOf = (j: SlurmJob) => j.state.split(/[ +]/)[0] ?? j.state
+  const isOver = (j: SlurmJob) => stateOf(j) === 'COMPLETED' || SLURM_BAD.has(stateOf(j))
+  const one = jobs.length === 1 ? jobs[0] : undefined
+  const counts = () => {
+    const n = new Map<string, number>()
+    for (const j of jobs) n.set(stateOf(j), (n.get(stateOf(j)) ?? 0) + 1)
+    return [...n].map(([state, k]) => `${k} ${state}`).join(', ')
+  }
+  const end = (j: SlurmJob) => `job ${j.id} ${stateOf(j)}${j.exit ? `, exit code ${j.exit}` : ''}${j.time ? `, run time ${j.time}` : ''}`
+  if (jobs.every(isOver)) {
+    const bad = jobs.filter(j => stateOf(j) !== 'COMPLETED')
+    const detail = one ? end(one) : `job ${jobId}: ${counts()}${bad.length > 0 ? ` (${bad.slice(0, 5).map(j => j.id).join(', ')}${bad.length > 5 ? ', …' : ''})` : ''}`
+    return bad.length === 0 ? { kind: 'met', detail, hostTime } : { kind: 'failed', detail, hostTime }
+  }
+  const out = one?.out && !one.out.includes('%') ? one.out : undefined
+  const note = one
+    ? `${stateOf(one)}${stateOf(one) === 'PENDING' && one.reason && one.reason !== 'None' ? ` (${one.reason})` : ''}` +
+      `${stateOf(one) === 'RUNNING' && one.time ? ` ${one.time}` : ''}${stateOf(one) === 'RUNNING' && one.node && one.node !== '(null)' ? ` on ${one.node}` : ''}`
+    : counts()
+  return { kind: 'not_yet', note, hostTime, ...(out ? { followLog: out } : {}) }
 }
 
 /** "1 h 12 min", "4 min", "35 s". */
@@ -351,5 +433,7 @@ export function describe(condition: RemoteWaitCondition): string {
       return `${condition.gpus?.length ? `GPU ${condition.gpus.join(', ')}` : 'every GPU'} under ${condition.max_memory_mb ?? 1000} MB`
     case 'command_succeeds':
       return `\`${cut(condition.command.replace(/\s+/g, ' '), 60)}\` succeeds`
+    case 'slurm_job':
+      return `SLURM job ${condition.job_id} ends`
   }
 }

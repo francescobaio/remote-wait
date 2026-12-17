@@ -10,8 +10,8 @@
 Claude to "read the results when it finishes", and Claude has no way to notice that it has finished.
 Either you come back and ask, or Claude polls in a loop that breaks easily.
 
-**remote-wait gives Claude an alarm clock.** Claude says what to wait for (a line in a log, a process
-ending, a file, free GPUs) and ends its turn. The mod checks the machine over ssh every minute, shows
+**remote-wait gives Claude an alarm clock.** Claude says what to wait for (a SLURM job, a line in a log,
+a process ending, a file, free GPUs) and ends its turn. The mod checks the machine over ssh every minute, shows
 the wait above the prompt, and when the moment comes it wakes Claude up with what happened. Claude
 then carries on by itself: it reads the results, makes the plot, and tells you.
 
@@ -40,6 +40,8 @@ Update later with `claude plugin update remote-wait@remote-wait`, then restart C
 You don't call anything yourself. Ask Claude in your own words, and say what to do when it's done:
 
 > The training run on gpu-box writes `~/runs/exp3/train.log`. Wait until it says RUN COMPLETE, then plot the loss curve.
+
+> I submitted job 48213 on the cluster. Tell me when it finishes, and why if it fails.
 
 > Tell me when both GPUs on lab-server are free, then start `eval.sh` there.
 
@@ -74,7 +76,7 @@ or the computer sleeps, nothing is checked until it comes back.
 
 ## What Claude can wait for
 
-Claude turns your request into one of five conditions. You don't need their names: they are here so you know what is possible.
+Claude turns your request into one of six conditions. You don't need their names: they are here so you know what is possible.
 
 | Condition | Holds when | Example |
 |---|---|---|
@@ -83,6 +85,7 @@ Claude turns your request into one of five conditions. You don't need their name
 | `log_matches` | a line of a file matches a regex. `\r` counts as a line break, so progress bars work. With `only_new`, only lines written after the wait starts count | `regex: "RUN COMPLETE\|Traceback"` |
 | `gpu_free` | `nvidia-smi` shows each chosen GPU at or below a memory limit (1000 MB by default) | `gpus: [0, 1]` |
 | `command_succeeds` | a shell command exits with 0 | `command: "test $(ls out/*.pt \| wc -l) -ge 4"` |
+| `slurm_job` | a SLURM job (or every task of an array) has ended. `COMPLETED` wakes Claude as done; `FAILED`, `TIMEOUT`, `OUT_OF_MEMORY`, `CANCELLED` and the like as failed. The job's output file is followed as its log | `job_id: "48213"` |
 
 `host` is an ssh destination, or `local` for the machine Claude runs on. Any wait can also follow a log:
 
@@ -115,10 +118,12 @@ that the command has finished. remote-wait avoids both:
 - **Claude Code 2.1.352 or later**, in the terminal. CI tests 2.1.352 and the latest release.
 - **ssh with a key** to each machine. Checks run with `BatchMode=yes`, so a password prompt never appears.
   Any alias from `~/.ssh/config` works, ProxyCommand and jump hosts included.
-- **A POSIX `sh` and `ps` on the machine**, and `nvidia-smi` for `gpu_free`.
+- **A POSIX `sh` and `ps` on the machine**, `nvidia-smi` for `gpu_free`, and for `slurm_job` the SLURM
+  commands (`scontrol`, and `sacct` where accounting is on) on the machine you ssh to, usually the login node.
 
 Tested with Claude Code 2.1.352 in the terminal on macOS 26, against an Ubuntu 22.04 server (`dash` as `sh`)
-reached through a ProxyCommand tunnel, and against the Mac itself.
+reached through a ProxyCommand tunnel, and against the Mac itself. CI also runs real checks against SLURM in a
+container: a job that completes, one that fails, one held and cancelled, and an id SLURM never had.
 
 ## How it works
 
@@ -169,7 +174,9 @@ host's UTC time and then reads:
 - for a followed `log`: `tail -c 8192` for its last lines, and with `error_regex` the bytes written since
   the last check, at most 256 KiB;
 - `nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits` for `gpu_free`;
-- the command itself for `command_succeeds`, in a subshell with no standard input.
+- the command itself for `command_succeeds`, in a subshell with no standard input;
+- `scontrol show job -o <id>` for `slurm_job`, and `sacct -n -X -P -j <id>` once the controller has
+  forgotten the job (a few minutes after it ends).
 
 A `command_succeeds` command is written in the `wait` call, so you see it in the transcript. Waits are
 kept in the session's state: they survive a reload of the mod, and closing Claude Code stops them.
@@ -178,6 +185,8 @@ kept in the session's state: they survive a reload of the mod, and closing Claud
 
 - **"refused the check, and trying again will not help".** The message ends with ssh's own reason. *Host key verification failed*: connect once with `ssh <host>` in your terminal and accept the key. *Permission denied*: the key is missing, or it has a passphrase and is not in your ssh agent (`ssh-add`). *Could not resolve hostname*: the host or the alias is misspelt.
 - **A `process_exits` wait never ends.** The pattern matches another process too. The line above the prompt, and `wait_list`, show one process that matched.
+- **"scontrol not found".** On many clusters SLURM is loaded by a module in your login shell, but checks run in a non-interactive one. Add SLURM's `bin` folder to `PATH` in a file your shell reads when not interactive (`~/.bashrc` for bash over ssh), and check with `ssh <host> 'command -v scontrol'`.
+- **A SLURM job "is no longer known to the scheduler".** It ended long enough ago that the controller forgot it, and accounting is off, so `sacct` can't say how it ended. Its output file still can.
 - **"nvidia-smi failed".** The driver is not loaded, or `nvidia-smi` is not on the `PATH` of a non-interactive shell on that machine.
 - **No line above the prompt.** Check that `/plugin` lists `remote-wait` as enabled (restart Claude Code after installing), and that the band above the prompt is not collapsed by the toggle at its right end.
 - **The wake-up comes late.** It comes at the first check after the job ends: up to `every_seconds` later, plus the time ssh takes to connect (a second or two through a tunnel).

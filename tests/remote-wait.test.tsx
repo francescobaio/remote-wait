@@ -215,3 +215,62 @@ test('a log line that quotes a mark is read as a log line', async ($, on) => {
   expect(started).toContain('⏳ Waiting (w1)')
   expect(started).toContain('Now: last line: epoch 3')
 })
+
+/** A line of `scontrol show job -o`, as SLURM prints it. */
+function sc(fields: Record<string, string>): string {
+  const all = { JobId: '48213', JobName: 'train', UserId: 'me(1000)', JobState: 'RUNNING', Reason: 'None', ExitCode: '0:0', RunTime: '00:12:31', NodeList: 'gpu07', StdOut: '/home/me/slurm-48213.out', ...fields }
+  return `${MARK} sc ${Object.entries(all).map(([k, v]) => `${k}=${v}`).join(' ')}`
+}
+
+test('a SLURM job is followed through the queue, with its output file, to COMPLETED', async ($, on) => {
+  const w = await world($, on, [
+    ok(`${MARK} src 0`, sc({ JobState: 'PENDING', Reason: 'Priority', RunTime: '00:00:00', NodeList: '(null)' })),
+    ok(...logPart(40, ['epoch 1 loss 0.9']), `${MARK} src 0`, sc({})),
+    ok(...logPart(80, ['epoch 1 loss 0.9', 'epoch 2 loss 0.5', 'done']), `${MARK} src 0`, sc({ JobState: 'COMPLETED', RunTime: '00:20:02' })),
+  ])
+  const started = await wait($, { host: 'cluster', kind: 'slurm_job', job_id: '48213', label: 'sweep' })
+  expect(started).toContain('⏳ Waiting (w1): SLURM job 48213 ends on cluster')
+  expect(started).toContain('Now: PENDING (Priority)')
+  expect(w.scripts[0]).toContain(`j='48213'`)
+  expect(w.scripts[0]).toContain('scontrol show job -o "$j"')
+  await w.clock.advance(60_000)
+  expect(w.scripts[1]).toContain(`g='/home/me/slurm-48213.out'`)
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__remote-wait__wait_list' }))).toContain('RUNNING 00:12:31 on gpu07 · epoch 1 loss 0.9')
+  await w.clock.advance(60_000)
+  expect(w.prompts).toHaveLength(1)
+  expect(w.prompts[0]).toContain('✅ "sweep" is done on cluster: job 48213 COMPLETED, exit code 0:0, run time 00:20:02')
+  expect(w.prompts[0]).toContain('Last lines of /home/me/slurm-48213.out:\n  epoch 1 loss 0.9\n  epoch 2 loss 0.5\n  done')
+})
+
+test('a SLURM job that ends badly wakes the session as failed', async ($, on) => {
+  const w = await world($, on, [ok(`${MARK} src 0`, sc({})), ok(`${MARK} src 0`, sc({ JobState: 'OUT_OF_MEMORY', ExitCode: '0:125' }))])
+  await wait($, { host: 'cluster', kind: 'slurm_job', job_id: '48213', label: 'big run' })
+  await w.clock.advance(60_000)
+  expect(w.prompts[0]).toContain('❌ "big run" failed on cluster: job 48213 OUT_OF_MEMORY, exit code 0:125')
+})
+
+test('a SLURM job the controller has forgotten is read from sacct, or said to be unknown', async ($, on) => {
+  const forgot = [`${MARK} src 1`, `${MARK} sc slurm_load_jobs error: Invalid job id specified`]
+  const w = await world($, on, [
+    ok(...forgot, `${MARK} sar 0`, `${MARK} sa 48213|CANCELLED by 1000|0:15|00:03:10`),
+    ok(...forgot, `${MARK} sar 1`, `${MARK} sa Slurm accounting storage is disabled`),
+    ok(`${MARK} src 127`, `${MARK} sc sh: 1: scontrol: not found`),
+  ])
+  expect(await wait($, { host: 'c', kind: 'slurm_job', job_id: '48213', label: 'a' })).toContain('Not waiting: job 48213 CANCELLED, exit code 0:15')
+  expect(await wait($, { host: 'c', kind: 'slurm_job', job_id: '48213', label: 'b' })).toContain(
+    'it already holds. On c, job 48213 is no longer known to the scheduler; its final state is unknown (sacct: Slurm accounting storage is disabled)',
+  )
+  expect(await wait($, { host: 'c', kind: 'slurm_job', job_id: '48213', label: 'c' })).toContain('could not judge: scontrol not found')
+  expect(await wait($, { host: 'c', kind: 'slurm_job', job_id: '48213; rm -rf ~', label: 'd' })).toContain('a SLURM job id such as 48213')
+})
+
+test('a SLURM array is done when every task is, and names the tasks that failed', async ($, on) => {
+  const task = (t: string, state: string) => sc({ JobId: `5${t}`, ArrayJobId: '500', ArrayTaskId: t, JobState: state })
+  const w = await world($, on, [
+    ok(`${MARK} src 0`, task('1', 'COMPLETED'), task('2', 'RUNNING'), task('3', 'PENDING')),
+    ok(`${MARK} src 0`, task('1', 'COMPLETED'), task('2', 'TIMEOUT'), task('3', 'COMPLETED')),
+  ])
+  expect(await wait($, { host: 'c', kind: 'slurm_job', job_id: '500', label: 'array' })).toContain('Now: 1 COMPLETED, 1 RUNNING, 1 PENDING')
+  await w.clock.advance(60_000)
+  expect(w.prompts[0]).toContain('❌ "array" failed on c: job 500: 2 COMPLETED, 1 TIMEOUT (500_2)')
+})

@@ -4,6 +4,7 @@ export type RemoteWaitCondition =
   | { kind: 'log_matches'; path: string; regex: string; only_new?: boolean }
   | { kind: 'gpu_free'; gpus?: number[]; max_memory_mb?: number }
   | { kind: 'command_succeeds'; command: string }
+  | { kind: 'slurm_job'; job_id: string }
 
 /**
  * A log the wait follows beside its condition: its newest line is shown while

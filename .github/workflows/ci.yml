@@ -37,3 +37,21 @@ jobs:
           out=$(node --experimental-strip-types tools/try-check.mts local '[["log", {"kind": "log_matches", "path": "/tmp/train.log", "regex": "RUN COMPLETE"}], ["file", {"kind": "file_exists", "path": "~"}], ["none", {"kind": "process_exits", "pattern": "no_such_job_xyz"}], ["cmd", {"kind": "command_succeeds", "command": "true"}]]')
           echo "$out"
           test "$(echo "$out" | grep -c '"kind":"met"')" -eq 4
+
+  slurm:
+    name: Real checks against SLURM
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Start SLURM in a container
+        run: |
+          docker run -d -t --name slurm --hostname slurmhost nathanhess/slurm:base-root
+          for i in $(seq 1 60); do docker exec slurm sinfo -h 2>/dev/null | grep -q idle && break; sleep 2; done
+          docker exec slurm sinfo
+          docker exec slurm scontrol --version
+      - name: Wait for real jobs
+        run: sh tools/ci-slurm.sh

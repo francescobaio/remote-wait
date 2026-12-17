@@ -29,12 +29,12 @@ function argvFor(host: string): string[] {
   return host === 'local' ? ['sh', '-s'] : [...SSH, host, 'sh -s']
 }
 
-const KINDS = ['process_exits', 'file_exists', 'log_matches', 'gpu_free', 'command_succeeds'] as const
+const KINDS = ['process_exits', 'file_exists', 'log_matches', 'gpu_free', 'command_succeeds', 'slurm_job'] as const
 
 const WAIT_DESCRIPTION = [
   'Wait for something on a remote machine (over ssh) or on this one, without polling it yourself.',
   'Use it in place of a sleep or polling loop whenever you would wait for a job: a process to end, a file to appear,',
-  'a line in a log, GPUs to be free, or any shell command to succeed.',
+  'a line in a log, GPUs to be free, a SLURM job to end, or any shell command to succeed.',
   'It checks once now and answers at once with what it sees. Then it checks in the background every every_seconds,',
   'reconnecting each time, so a dropped connection costs one check, not the wait. When the condition holds it sends',
   'this session a message saying so (with the matching line or the command output), so after starting a wait you can',
@@ -57,7 +57,8 @@ const WAIT_SCHEMA = {
         'process_exits: no process matches `pattern` (a regex on the full command line, as pgrep -f) or `pid` has ended. ' +
         'file_exists: `path` exists. log_matches: a line of the file `path` matches the regex `regex` (lines split on \\n and \\r). ' +
         'gpu_free: nvidia-smi shows each GPU in `gpus` (all when left out) using at most `max_memory_mb`. ' +
-        'command_succeeds: the POSIX shell `command` exits 0.',
+        'command_succeeds: the POSIX shell `command` exits 0. ' +
+        "slurm_job: the SLURM job `job_id` ends (on the cluster's login node); COMPLETED wakes you as done, FAILED, TIMEOUT, OUT_OF_MEMORY, CANCELLED and the like as failed, and the job's output file is followed as `log` unless you give one.",
     },
     label: { type: 'string', description: 'a short name for the wait, shown to the person (e.g. the job name)' },
     pattern: { type: 'string', description: 'process_exits: regex matched against each process command line' },
@@ -68,6 +69,7 @@ const WAIT_SCHEMA = {
     gpus: { type: 'array', items: { type: 'integer' }, description: 'gpu_free: GPU indices; all when left out' },
     max_memory_mb: { type: 'integer', description: 'gpu_free: memory in use at or under which a GPU counts as free (default 1000)' },
     command: { type: 'string', description: 'command_succeeds: shell command run with sh on the host; keep it quick and read-only' },
+    job_id: { type: 'string', description: 'slurm_job: the job id sbatch printed, e.g. "48213", or one array task, "48213_7"' },
     every_seconds: { type: 'integer', description: 'seconds between checks (default 60, at least 15)' },
     timeout_hours: { type: 'number', description: 'give up after this long and say so (default 12, at most 72)' },
     log: {
@@ -137,6 +139,11 @@ export function conditionOf(i: Input): RemoteWaitCondition | string {
       const command = str(i.command)
       return command ? { kind: 'command_succeeds', command } : 'command_succeeds needs `command`.'
     }
+    case 'slurm_job': {
+      const id = typeof i.job_id === 'number' ? String(i.job_id) : str(i.job_id)?.trim()
+      if (!id || !/^\d+(_\d+)?$/.test(id)) return 'slurm_job needs `job_id`, a SLURM job id such as 48213 or 48213_7.'
+      return { kind: 'slurm_job', job_id: id }
+    }
     default:
       return `kind must be one of ${KINDS.join(', ')}.`
   }
@@ -193,13 +200,16 @@ function tailText(w: RemoteWait, seen: LogSeen | undefined): string {
 
 /** What the band and wait_list say a wait is at. */
 function stateOf(w: RemoteWait): string {
+  if (w.logLast !== undefined && w.condition.kind === 'slurm_job') return `${w.lastNote ?? ''} · ${w.logLast}`
   if (w.logLast !== undefined && w.condition.kind !== 'log_matches') return w.logLast
   return w.lastNote ?? 'first check…'
 }
 
 /** Folds one check's verdict (not `met`) into the wait. */
 function after(w: RemoteWait, v: Verdict, now: number): RemoteWait {
-  const base = withLog({ ...w, checks: w.checks + 1, lastCheckAt: now, nextAt: now + w.everyMs }, 'log' in v ? v.log : undefined)
+  // A job that names its own log (a SLURM job's output) is followed from the next check on.
+  const named = !w.log && v.kind === 'not_yet' && v.followLog ? { log: { path: v.followLog } } : {}
+  const base = withLog({ ...w, ...named, checks: w.checks + 1, lastCheckAt: now, nextAt: now + w.everyMs }, 'log' in v ? v.log : undefined)
   if (v.kind === 'not_yet') {
     return {
       ...base,
