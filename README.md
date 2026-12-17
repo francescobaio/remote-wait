@@ -21,11 +21,40 @@ notice that the run has finished. You come back hours later, ask, and only then 
 over ssh, shows you how the job is doing, and the moment the job ends it wakes Claude up. Claude reads the
 results and makes the plot, and the answer is waiting for you when you come back.
 
+## How it works
+
+```mermaid
+sequenceDiagram
+    participant You
+    participant Claude
+    participant M as remote-wait
+    participant S as gpu-server
+    You->>Claude: Wait until train.log says RUN COMPLETE
+    Claude->>M: start a wait on gpu-server
+    M->>S: first check over ssh
+    M-->>Claude: Waiting. Now: epoch 2/10
+    Note over Claude: Claude stops
+    loop every minute
+        M->>S: a short ssh check
+        Note over M: the line above the prompt shows the newest log line
+    end
+    M->>Claude: "training run" is done: RUN COMPLETE final loss 0.3175
+    Claude->>You: The run finished. Final loss 0.3175
+```
+
+1. Claude starts a wait with a machine, a condition and a short name. The mod checks once right away and tells
+   Claude what it sees. If the job has already ended, or ssh refuses for good (an unknown host, a rejected key), no wait starts.
+2. Then it checks again every minute. Each check sends a small shell script over ssh and reads the answer.
+3. When the job is done or has failed, the mod sends a message to the session. That message starts a new turn,
+   as if you had typed it, and Claude goes on from there.
+
+## Demo
+
 ![Claude starts a wait on a remote server and stops; the line above the prompt follows the training log; when the log says RUN COMPLETE, Claude wakes up and reports the final loss](docs/media/demo-short.gif)
 
 <sub>A real run on a remote Ubuntu server, recorded from the terminal, with the waiting sped up.</sub>
 
-## Why you'll like it
+## Features
 
 - **Made for SLURM.** Give it a job id. It tells a job that finished from one that failed, timed out or ran out
   of memory, and follows the job's output file by itself.
@@ -102,33 +131,6 @@ If the server stops answering, the line above the prompt turns yellow and the wa
 without an answer you get a notification, and Claude gets one message about it.
 
 Keep Claude Code open and the computer awake: the checks run inside Claude Code.
-
-## How it works
-
-```mermaid
-sequenceDiagram
-    participant You
-    participant Claude
-    participant M as remote-wait
-    participant S as gpu-server
-    You->>Claude: Wait until train.log says RUN COMPLETE
-    Claude->>M: start a wait on gpu-server
-    M->>S: first check over ssh
-    M-->>Claude: Waiting. Now: epoch 2/10
-    Note over Claude: Claude stops
-    loop every minute
-        M->>S: a short ssh check
-        Note over M: the line above the prompt shows the newest log line
-    end
-    M->>Claude: "training run" is done: RUN COMPLETE final loss 0.3175
-    Claude->>You: The run finished. Final loss 0.3175
-```
-
-1. Claude starts a wait with a machine, a condition and a short name. The mod checks once right away and tells
-   Claude what it sees. If the job has already ended, or ssh refuses for good (an unknown host, a rejected key), no wait starts.
-2. Then it checks again every minute. Each check sends a small shell script over ssh and reads the answer.
-3. When the job is done or has failed, the mod sends a message to the session. That message starts a new turn,
-   as if you had typed it, and Claude goes on from there.
 
 ## What it can wait for
 
