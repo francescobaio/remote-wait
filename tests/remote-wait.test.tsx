@@ -1,0 +1,141 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { On } from 'claude-code'
+import type { Engine } from 'claude-code/testing'
+
+const MARK = '__RW__'
+const T0 = 1_800_000_000_000
+
+type Answer = { exitCode: number; stdout: string; stderr: string }
+
+/** A reply of the machine: marked lines and the end mark. */
+function ok(...lines: string[]): Answer {
+  return { exitCode: 0, stdout: [`${MARK} now 2026-12-17T10:00:00Z`, ...lines, `${MARK} end`, ''].join('\n'), stderr: '' }
+}
+const dropped: Answer = { exitCode: 255, stdout: '', stderr: 'Connection closed by remote host\n' }
+
+/**
+ * The engine beneath the mod: a clock, a machine answering checks from a
+ * list (the last answer repeats), and the prompts and notifications it sent.
+ */
+async function world($: Engine, on: On, answers: Answer[]) {
+  const clock = mock.clock(on, { now: T0 })
+  const prompts: string[] = []
+  const scripts: string[] = []
+  const argvs: string[][] = []
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__remote-wait__${e.name}` } }))
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'client' } }))
+  on('prompt.submit', (_, e) => {
+    prompts.push(e.text)
+    return { text: e.text }
+  })
+  on('process.run', (_, e) => {
+    scripts.push(e.init?.stdin ?? '')
+    argvs.push([...e.argv])
+    const answer = answers.length > 1 ? answers.shift() : answers[0]
+    return { value: { ...(answer ?? dropped), isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  return { clock, prompts, scripts, argvs }
+}
+
+async function wait($: Engine, input: Record<string, unknown>): Promise<string> {
+  const r = await $.tool.call({ tool: 'mcp__remote-wait__wait', ...input })
+  if ('deny' in r && r.deny) return `DENY ${r.deny}`
+  // The engine checks a plugin tool's result against MCP's shape: text, or content blocks.
+  expect(typeof r.result).toBe('string')
+  return String(r.result)
+}
+
+test('a file that appears later wakes the session once, with the note', async ($, on) => {
+  const w = await world($, on, [ok(`${MARK} exists 0`), ok(`${MARK} exists 0`), ok(`${MARK} exists 1`)])
+  const started = await wait($, { host: 'gpu-box', kind: 'file_exists', path: '~/out/done.txt', label: 'E6', then: 'read the scores' })
+  expect(started).toContain('⏳ Waiting (w1): ~/out/done.txt exists on gpu-box')
+  expect(started).toContain('Now: ~/out/done.txt not there yet')
+  expect(w.argvs[0]).toEqual(expect.arrayContaining(['ssh', 'BatchMode=yes', 'gpu-box', 'sh -s']))
+  expect(w.scripts[0]).toContain(`[ -e "$HOME"/'out/done.txt' ]`)
+
+  await w.clock.advance(60_000)
+  expect(w.prompts).toHaveLength(0)
+  await w.clock.advance(60_000)
+  expect(w.prompts).toHaveLength(1)
+  expect(w.prompts[0]).toContain('✅ "E6" is done on gpu-box: ~/out/done.txt exists\nSeen at host clock 2026-12-17T10:00:00Z after 2 min')
+  expect(w.prompts[0]).toContain('Your note from when you started it: read the scores')
+
+  await w.clock.advance(600_000)
+  expect(w.prompts).toHaveLength(1)
+  expect(await wait($, { host: 'x', kind: 'nope', label: 'y' })).toContain('kind must be one of')
+})
+
+test('a condition that already holds starts no wait, and says why', async ($, on) => {
+  const w = await world($, on, [ok(`${MARK} self 10`, `${MARK} ps 10 1 sh -s`)])
+  const said = await wait($, { host: 'local', kind: 'process_exits', pattern: 'train\\.py', label: 'training' })
+  expect(said).toContain('Not waiting: it already holds')
+  expect(said).toContain('the pattern matches no process now')
+  expect(w.argvs[0]).toEqual(['sh', '-s'])
+  await w.clock.advance(300_000)
+  expect(w.scripts).toHaveLength(1)
+})
+
+test('the check never counts itself or what launched it', async ($, on) => {
+  const w = await world($, on, [
+    ok(`${MARK} self 30`, `${MARK} ps 1 0 init`, `${MARK} ps 20 1 bash -c wait for train.py`, `${MARK} ps 30 20 sh -s`, `${MARK} ps 31 30 ps -eo`, `${MARK} ps 40 1 python train.py --lr 3e-4`),
+    ok(`${MARK} self 30`, `${MARK} ps 1 0 init`, `${MARK} ps 20 1 bash -c wait for train.py`, `${MARK} ps 30 20 sh -s`),
+  ])
+  expect(await wait($, { host: 'h', kind: 'process_exits', pattern: 'train\\.py', label: 'run' })).toContain('running: 40 python train.py --lr 3e-4')
+  await w.clock.advance(60_000)
+  expect(w.prompts[0]).toContain('no process matches /train\\.py/ any more')
+})
+
+test('a host that refuses for good starts no wait', async ($, on) => {
+  const w = await world($, on, [{ exitCode: 255, stdout: '', stderr: 'ssh: Could not resolve hostname gpu-bx: nodename nor servname provided\n' }])
+  expect(await wait($, { host: 'gpu-bx', kind: 'file_exists', path: '/x', label: 'typo' })).toContain('Not waiting: gpu-bx refused the check')
+  await w.clock.advance(300_000)
+  expect(w.scripts).toHaveLength(1)
+})
+
+test('a dropped connection is retried, and a long outage is reported once', async ($, on) => {
+  const w = await world($, on, [ok(`${MARK} exists 0`), ...Array<Answer>(40).fill(dropped), ok(`${MARK} exists 1`)])
+  await wait($, { host: 'vm', kind: 'file_exists', path: '/done', label: 'job' })
+  await w.clock.advance(29 * 60_000)
+  expect(w.prompts).toHaveLength(0)
+  await w.clock.advance(3 * 60_000)
+  expect(w.prompts).toHaveLength(1)
+  expect(w.prompts[0]).toContain('⚠ The checks of "job" on vm have failed for 30 min: Connection closed by remote host')
+  await w.clock.advance(10 * 60_000)
+  expect(w.prompts).toHaveLength(2)
+  expect(w.prompts[1]).toContain('✅ "job" is done on vm')
+})
+
+test('a wait gives up at its timeout and says what it last saw', async ($, on) => {
+  const w = await world($, on, [ok(`${MARK} rc 1`, `${MARK} out still 3 jobs`)])
+  await wait($, { host: 'vm', kind: 'command_succeeds', command: 'test $(ls out | wc -l) -ge 4', label: 'four outputs', timeout_hours: 1, every_seconds: 600 })
+  expect(w.scripts[0]).toContain('test $(ls out | wc -l) -ge 4')
+  await w.clock.advance(3_600_000 + 600_000)
+  expect(w.prompts).toHaveLength(1)
+  expect(w.prompts[0]).toContain('⌛ "four outputs" gave up on vm after 1 h')
+  expect(w.prompts[0]).toContain('Last check: exit 1: still 3 jobs')
+})
+
+test('a log is read on from where the last check stopped', async ($, on) => {
+  const data = (text: string, size: number): Answer => ({
+    exitCode: 0,
+    stdout: `${MARK} now t\n${MARK} size ${size}\n${MARK} data\n${text}\n${MARK} end\n`,
+    stderr: '',
+  })
+  const w = await world($, on, [data('epoch 1\repoch 2\nhalf a li', 25), data('half a line\nRUN COMPLETE\n', 41)])
+  expect(await wait($, { host: 'vm', kind: 'log_matches', path: 'run.log', regex: '^RUN COMPLETE$', label: 'train' })).toContain('Now: last line: epoch 2')
+  await w.clock.advance(60_000)
+  expect(w.scripts[1]).toContain('tail -c +17 "$f"')
+  expect(w.prompts[0]).toContain('the log has the line: RUN COMPLETE')
+})
+
+test('wait_cancel and wait_list', async ($, on) => {
+  await world($, on, [ok(`${MARK} exists 0`)])
+  await wait($, { host: 'vm', kind: 'file_exists', path: '/a', label: 'A' })
+  const listed = await $.tool.call({ tool: 'mcp__remote-wait__wait_list' })
+  expect(JSON.stringify(listed)).toContain('w1 \\"A\\" on vm: /a exists')
+  const cancelled = await $.tool.call({ tool: 'mcp__remote-wait__wait_cancel', id: 'w1' })
+  expect(JSON.stringify(cancelled)).toContain('Cancelled w1')
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__remote-wait__wait_list' }))).toContain('No waits.')
+})
