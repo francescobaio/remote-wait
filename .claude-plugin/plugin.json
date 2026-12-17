@@ -1,10 +1,30 @@
 {
   "name": "remote-wait",
-  "version": "0.1.0",
-  "description": "Claude waits for a job on a remote machine (a process ends, a file appears, a log line, free GPUs, any command) and is woken when it happens",
-  "author": { "name": "Francesco Baiocchi", "url": "https://github.com/francescobaio" },
+  "version": "0.2.0",
+  "description": "Claude waits for jobs on remote machines (a SLURM job, a process, a log line, a file, free GPUs, any command) and is woken when they finish",
+  "author": {
+    "name": "Francesco Baiocchi",
+    "url": "https://github.com/francescobaio"
+  },
   "repository": "https://github.com/francescobaio/remote-wait",
   "license": "MIT",
-  "keywords": ["ssh", "remote", "wait", "training", "gpu", "jobs"],
+  "keywords": [
+    "ssh",
+    "remote",
+    "slurm",
+    "hpc",
+    "wait",
+    "training",
+    "gpu",
+    "jobs"
+  ],
+  "userConfig": {
+    "defaultHost": {
+      "type": "string",
+      "title": "Default host",
+      "description": "The ssh destination /wait uses when no \"on <host>\" is given (an alias from ~/.ssh/config, user@host, or local). Empty: always say on which host.",
+      "default": ""
+    }
+  },
   "types": "./types/index.d.ts"
 }

@@ -1,129 +1,29 @@
-# remote-wait
+<p align="center">
+  <img src=".claude-plugin/icon.png" alt="" width="112">
+</p>
 
-**Let Claude babysit your training runs.**
+<h1 align="center">remote-wait</h1>
 
-[![CI](https://github.com/francescobaio/remote-wait/actions/workflows/ci.yml/badge.svg)](https://github.com/francescobaio/remote-wait/actions/workflows/ci.yml)
-[![Claude Code](https://img.shields.io/badge/Claude%20Code-2.1.352%2B-d97757)](https://code.claude.com/docs/en/plugins/mods/overview)
-[![License: MIT](https://img.shields.io/github/license/francescobaio/remote-wait)](LICENSE)
+<p align="center"><b>Let Claude babysit your training runs.</b><br>
+It waits for your jobs on remote machines and SLURM clusters, and wakes up when they finish.</p>
 
-**Claude Code only acts when you send it a message.** Start a three-hour training run on a server, ask
-Claude to "read the results when it finishes", and Claude has no way to notice that it has finished.
-Either you come back and ask, or Claude polls in a loop that breaks easily.
+<p align="center">
+  <a href="https://github.com/francescobaio/remote-wait/actions/workflows/ci.yml"><img src="https://github.com/francescobaio/remote-wait/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://code.claude.com/docs/en/plugins/mods/overview"><img src="https://img.shields.io/badge/Claude%20Code-2.1.352%2B-d97757" alt="Claude Code 2.1.352+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/francescobaio/remote-wait" alt="License: MIT"></a>
+</p>
 
-**remote-wait gives Claude an alarm clock.** Claude says what to wait for (a SLURM job, a line in a log,
-a process ending, a file, free GPUs) and ends its turn. The mod checks the machine over ssh every minute, shows
-the wait above the prompt, and when the moment comes it wakes Claude up with what happened. Claude
-then carries on by itself: it reads the results, makes the plot, and tells you.
+You start a three-hour training run on a GPU server and tell Claude: *"when it finishes, read the results and
+plot the loss."* Claude can't sit and watch, because it only acts when it gets a message. So it does what you would
+do in a hurry: it writes a small ssh loop that checks every minute.
 
-![Claude starts a wait on a remote server and ends its turn; the line above the prompt follows the training log; when the log says RUN COMPLETE, Claude is woken and reports the final loss](docs/media/demo-short.gif)
+That loop is harder to get right than it looks. We used loops like that for a month of training runs, and they
+broke in [six different ways](#why-not-just-ask-claude-for-a-loop). One kept finding itself and never ended.
+Another went quiet for four hours, and nobody noticed.
 
-<sub>A real run against a remote Ubuntu server, recorded from the terminal, with the waiting sped up. The [slower version](docs/media/demo.gif) is easier to read.</sub>
-
-## Install
-
-1. In a Claude Code terminal session, type:
-
-   ```
-   /plugin install remote-wait --marketplace francescobaio/remote-wait
-   ```
-
-   Answer `y` to add the marketplace, then pick a scope (user, to have it in every project).
-   From a shell, the same is `claude plugin install remote-wait --marketplace francescobaio/remote-wait`.
-2. Restart Claude Code. `/plugin` now lists `remote-wait` as enabled.
-3. Check that Claude can reach your server without a password: `ssh <your-server> true` in your own
-   terminal must succeed without asking anything. That is all the setup: nothing is installed on the server.
-
-Update later with `claude plugin update remote-wait@remote-wait`, then restart Claude Code.
-
-## Use
-
-You don't call anything yourself. Ask Claude in your own words, and say what to do when it's done:
-
-> The training run on gpu-box writes `~/runs/exp3/train.log`. Wait until it says RUN COMPLETE, then plot the loss curve.
-
-> I submitted job 48213 on the cluster. Tell me when it finishes, and why if it fails.
-
-> Tell me when both GPUs on lab-server are free, then start `eval.sh` there.
-
-> My colleague's job `train.py` is running on gpu-box and logs to `~/runs/exp3/train.log`. Wake me when it ends, or at once if it crashes.
-
-What happens next:
-
-1. **Claude starts a wait.** You see a `wait` call and its answer: what the first check found, such as
-   `Now: last line: epoch 2/10 loss 1.5532`. Claude tells you it is waiting, and ends its turn.
-   If you mention the job's log, Claude follows it too.
-2. **You do something else.** Chat with Claude about other things, or leave. A line above the prompt
-   shows each wait: `⠼ training run  gpu-box · 25 s  last line: epoch 5/10 loss 0.8564  next check 13 s [ Cancel ]`.
-3. **The job ends, and Claude wakes up.** The session gets a message such as
-   `✅ "training run" is done on gpu-box: the log has the line: RUN COMPLETE final loss 0.3175`,
-   with the last 20 lines of the log, and Claude does what you asked.
-
-If something goes wrong, you hear about it too:
-
-- **The job crashes.** When Claude follows the log with an error pattern (such as
-  `Traceback|out of memory|Killed`), a new line matching it ends the wait at once:
-  `❌ "training run" failed on gpu-box: ~/runs/exp3/train.log has the line: RuntimeError: CUDA out of memory`,
-  with the last lines of the log.
-- **The server stops answering.** The line turns yellow and shows the reason, and the wait keeps
-  retrying. After 30 minutes of failed checks you get a notification, and Claude gets one message starting with ⚠.
-- **It takes too long.** After 12 hours (Claude can choose up to 72), the wait gives up and Claude gets a
-  message starting with ⌛, with what the last check saw.
-
-To stop a wait, press **Cancel** on its line, or ask Claude to cancel it.
-
-**Keep Claude Code open and the computer awake.** The checks run inside Claude Code: if you close it,
-or the computer sleeps, nothing is checked until it comes back.
-
-## What Claude can wait for
-
-Claude turns your request into one of six conditions. You don't need their names: they are here so you know what is possible.
-
-| Condition | Holds when | Example |
-|---|---|---|
-| `process_exits` | no process matches a regex on its whole command line (like `pgrep -f`), or a given pid has ended | `pattern: "train\\.py --exp 3"` |
-| `file_exists` | a path exists | `path: "~/runs/exp3/metrics.json"` |
-| `log_matches` | a line of a file matches a regex. `\r` counts as a line break, so progress bars work. With `only_new`, only lines written after the wait starts count | `regex: "RUN COMPLETE\|Traceback"` |
-| `gpu_free` | `nvidia-smi` shows each chosen GPU at or below a memory limit (1000 MB by default) | `gpus: [0, 1]` |
-| `command_succeeds` | a shell command exits with 0 | `command: "test $(ls out/*.pt \| wc -l) -ge 4"` |
-| `slurm_job` | a SLURM job (or every task of an array) has ended. `COMPLETED` wakes Claude as done; `FAILED`, `TIMEOUT`, `OUT_OF_MEMORY`, `CANCELLED` and the like as failed. The job's output file is followed as its log | `job_id: "48213"` |
-
-`host` is an ssh destination, or `local` for the machine Claude runs on. Any wait can also follow a log:
-
-- `log`: the job's log file. Its newest line is shown while waiting, and its last 20 lines come with the
-  message when the wait ends. For `log_matches` it is the file being watched.
-- `error_regex`: a line written to `log` after the wait starts that matches it ends the wait at once, as failed.
-
-And `every_seconds` (60 by default, from 15 to 3600), `timeout_hours` (12 by default, 72 at most) and `then`,
-a note Claude writes for itself and gets back when the wait ends. Claude also has `wait_list` and `wait_cancel`.
-
-## Why not a loop?
-
-Claude Code already tells Claude when a command it started in the background **on your own machine**
-ends. For anything else, Claude would write a loop like this one and run it in the background:
-
-```sh
-ssh gpu-box 'while pgrep -f "train.py" > /dev/null; do sleep 60; done'
-```
-
-This loop never ends: on gpu-box, the shell running it has `train.py` in its own command line, so
-`pgrep` always finds it. Even a correct loop ends when the connection drops, and Claude is then told
-that the command has finished. remote-wait avoids both:
-
-- **each check is a short ssh connection of its own**, so a dropped tunnel costs one check, not the wait;
-- **a process pattern is matched after the process list comes back**, leaving out the check itself;
-- **nothing runs in the conversation** while you wait, so no tokens are spent until the wake-up.
-
-## Needs
-
-- **Claude Code 2.1.352 or later**, in the terminal. CI tests 2.1.352 and the latest release.
-- **ssh with a key** to each machine. Checks run with `BatchMode=yes`, so a password prompt never appears.
-  Any alias from `~/.ssh/config` works, ProxyCommand and jump hosts included.
-- **A POSIX `sh` and `ps` on the machine**, `nvidia-smi` for `gpu_free`, and for `slurm_job` the SLURM
-  commands (`scontrol`, and `sacct` where accounting is on) on the machine you ssh to, usually the login node.
-
-Tested with Claude Code 2.1.352 in the terminal on macOS 26, against an Ubuntu 22.04 server (`dash` as `sh`)
-reached through a ProxyCommand tunnel, and against the Mac itself. CI also runs real checks against SLURM in a
-container: a job that completes, one that fails, one held and cancelled, and an id SLURM never had.
+**remote-wait is the loop we wish we'd had from the start.** Claude says what to wait for and stops. The mod checks
+the machine over ssh, shows you how the job is doing, and wakes Claude the moment the job ends or fails. When you
+come back, the plot is already there.
 
 ## How it works
 
@@ -134,11 +34,11 @@ sequenceDiagram
     participant M as remote-wait
     participant S as gpu-server
     You->>Claude: Wait until train.log says RUN COMPLETE
-    Claude->>M: wait(host, log_matches, ...)
-    M->>S: first check (ssh … sh -s)
-    M-->>Claude: Waiting (w1). Now: epoch 2/10
-    Note over Claude: Claude ends its turn
-    loop every N seconds
+    Claude->>M: start a wait on gpu-server
+    M->>S: first check over ssh
+    M-->>Claude: Waiting. Now: epoch 2/10
+    Note over Claude: Claude stops
+    loop every minute
         M->>S: a short ssh check
         Note over M: the line above the prompt shows the newest log line
     end
@@ -146,64 +46,162 @@ sequenceDiagram
     Claude->>You: The run finished. Final loss 0.3175
 ```
 
-The mod registers the `wait` tool and checks once right away. It starts no wait if the condition
-already holds, or if ssh fails for a reason that retrying won't fix (an unknown host, a rejected key).
-A timer then runs each due check. Every line the script prints for the mod starts with a marker, and
-the script always ends with an end mark. An answer without it means the connection or the shell
-failed, so the mod retries at the next check instead of judging. When the condition holds, the mod
-submits a message to the session, which starts a turn for Claude.
+Claude starts the wait and ends its turn. The mod checks the server right away, then every minute, each time over a
+new ssh connection. When the job is done or has failed, it sends the session a message, and Claude carries on
+from there as if you had typed it.
 
-## What it runs
+## Demo
 
-The mod calls no service and no model. Each check runs one command on this machine:
+![Claude starts a wait on a remote server and stops; the line above the prompt follows the training log; when the log says RUN COMPLETE, Claude wakes up and reports the final loss](docs/media/demo-short.gif)
+
+<sub>Recorded from the terminal against a real remote server. The training script is a stand-in, and the waiting is sped up.</sub>
+
+If the run crashes, the wait doesn't sit there until a RUN COMPLETE that will never come. Here the training runs
+out of GPU memory at epoch 5. `--error` catches the traceback at the next check, and Claude tells you what went wrong:
+
+![The /wait command watches train.log for RUN COMPLETE with an error pattern; the training runs out of GPU memory; at the next check Claude is woken with the traceback and explains the crash in two sentences](docs/media/demo-crash.gif)
+
+<sub>Same server; this stand-in crashes on purpose.</sub>
+
+## Features
+
+- **Made for SLURM.** Give it a job id. It tells a job that finished from one that failed, timed out or ran out
+  of memory, and follows the job's output file by itself.
+- **Wakes Claude up, not you.** When the job ends, Claude gets a message with what happened and the last lines
+  of the log, and carries on with what you asked.
+- **Catches crashes early.** Give it an error pattern such as `Traceback|out of memory`: the first matching line
+  in the log ends the wait, instead of hours of waiting on a dead job.
+- **Free while it waits.** The checks run outside the conversation and spend no tokens.
+- **Robust over flaky connections.** Each check is a short ssh connection of its own, so a dropped VPN or tunnel
+  costs one check, not the wait.
+- **Nothing to install on the server.** If you can `ssh` into it, it works: GPU boxes, cloud VMs, cluster login
+  nodes, or your own machine.
+
+## Install
+
+In Claude Code, type:
 
 ```
-ssh -T -o BatchMode=yes -o ConnectTimeout=20 \
-    -o ServerAliveInterval=15 -o ServerAliveCountMax=2 <host> sh -s
+/plugin install remote-wait --marketplace francescobaio/remote-wait
 ```
 
-or `sh -s` for `local`. It writes a short script to its standard input, and the script prints the
-host's UTC time and then reads:
+Answer `y`, pick a scope (user, to have it in every project), and it is active at once.
 
-- `ps -eo pid=,ppid=,args=` (or `ps -p <pid>`) for `process_exits`. The pattern is matched here,
-  after the list comes back. The check's own shell and every process above it are left out, so the
-  check never finds itself;
-- `test -e <path>` for `file_exists`;
-- `wc -c`, then `tail -c +<offset> | head -c 1048576` for `log_matches`, so each check reads only what
-  is new, at most 1 MiB;
-- for a followed `log`: `tail -c 8192` for its last lines, and with `error_regex` the bytes written since
-  the last check, at most 256 KiB;
-- `nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits` for `gpu_free`;
-- the command itself for `command_succeeds`, in a subshell with no standard input;
-- `scontrol show job -o <id>` for `slurm_job`, and `sacct -n -X -P -j <id>` once the controller has
-  forgotten the job (a few minutes after it ends).
+You also need ssh with a key to each machine: `ssh <your-server> true` must work without asking for a password.
+For SLURM, `scontrol` must be on the machine you ssh to, usually the login node.
 
-A `command_succeeds` command is written in the `wait` call, so you see it in the transcript. Waits are
-kept in the session's state: they survive a reload of the mod, and closing Claude Code stops them.
+## Use
 
-## Troubleshooting
+**Ask in your own words**, and say what to do when it's done. Claude picks the right kind of wait:
 
-- **"refused the check, and trying again will not help".** The message ends with ssh's own reason. *Host key verification failed*: connect once with `ssh <host>` in your terminal and accept the key. *Permission denied*: the key is missing, or it has a passphrase and is not in your ssh agent (`ssh-add`). *Could not resolve hostname*: the host or the alias is misspelt.
-- **A `process_exits` wait never ends.** The pattern matches another process too. The line above the prompt, and `wait_list`, show one process that matched.
-- **"scontrol not found".** On many clusters SLURM is loaded by a module in your login shell, but checks run in a non-interactive one. Add SLURM's `bin` folder to `PATH` in a file your shell reads when not interactive (`~/.bashrc` for bash over ssh), and check with `ssh <host> 'command -v scontrol'`.
-- **A SLURM job "is no longer known to the scheduler".** It ended long enough ago that the controller forgot it, and accounting is off, so `sacct` can't say how it ended. Its output file still can.
-- **"nvidia-smi failed".** The driver is not loaded, or `nvidia-smi` is not on the `PATH` of a non-interactive shell on that machine.
-- **No line above the prompt.** Check that `/plugin` lists `remote-wait` as enabled (restart Claude Code after installing), and that the band above the prompt is not collapsed by the toggle at its right end.
-- **The wake-up comes late.** It comes at the first check after the job ends: up to `every_seconds` later, plus the time ssh takes to connect (a second or two through a tunnel).
+> I submitted job 48213 on the cluster. Tell me when it finishes, and why if it fails.
 
-## Develop
+> The training on gpu-box writes `~/exp3/train.log`. When it says RUN COMPLETE, plot the loss curve.
 
-```bash
-git clone https://github.com/francescobaio/remote-wait && cd remote-wait
-claude --plugin-dir .                 # a session with the clone's mod, reloaded as you save
-claude plugin validate .
-claude plugin test .
-npx -p typescript@5.9 tsc -p .        # after one run of claude --plugin-dir .
-node --experimental-strip-types tools/try-check.mts gpu-box '[["gpus", {"kind": "gpu_free"}]]'
+> My colleague's `train.py` is running on gpu-box. Wake me when it ends, or at once if it crashes.
+
+> Tell me when both GPUs on lab-server are free, then start `eval.sh` there.
+
+**Or type a command.** It starts the wait at once, without asking Claude:
+
+```
+/wait slurm 48213 on cluster -- summarise the results
+/wait proc train.py on gpu-box --log ~/exp3/train.log --error Traceback
+/wait log ~/exp3/train.log "RUN COMPLETE" on gpu-box
+/wait gpu 0 1 on lab-server
+/wait file ~/exp3/metrics.json on gpu-box
+/wait cmd "test -e ~/exp3/done" on gpu-box
+/waits                     # list the waits
+/waits cancel w2           # stop one, or all
 ```
 
-`tools/try-check.mts` runs the real checks on a real machine and prints what the mod would conclude.
-[CONTRIBUTING.md](CONTRIBUTING.md) explains the layout and how to add a kind of condition.
+- The text after `--` tells Claude what to do when it wakes up.
+- `--log <file>` follows the job's log; `--error <pattern>` ends the wait at once on a matching log line.
+- `--every <seconds>` changes how often it checks (60 by default); `--label <name>` names the wait.
+- Set a default host in `/config` (remote-wait, Default host) and you can leave out `on <host>`.
+
+**While it waits**, you can keep working with Claude or walk away. A line above the prompt shows how the job is
+doing, with a Cancel button:
+
+```
+⠼ training run  gpu-box · 25 s  last line: epoch 5/10 loss 0.8564  next check 13 s [ Cancel ]
+```
+
+**When it ends**, Claude wakes up with a message saying the job is **done**, has **failed** (an error line in the
+log, or a SLURM job that failed, timed out or ran out of memory) or took too long (12 hours by default), with the
+last lines of the log. If the server stops answering, the line turns yellow and the wait keeps retrying.
+
+Keep Claude Code open and the computer awake: the checks run inside Claude Code.
+
+## What it can wait for
+
+| Wait for | Ask | Or type |
+|---|---|---|
+| a SLURM job, or every task of an array | "tell me when job 48213 ends" | `/wait slurm 48213` |
+| a process to end, by name or pid | "wake me when train.py stops" | `/wait proc train.py` |
+| a line in a log | "wait until train.log says RUN COMPLETE" | `/wait log ~/train.log "RUN COMPLETE"` |
+| a file to appear | "tell me when metrics.json is there" | `/wait file ~/out/metrics.json` |
+| GPUs to be free | "tell me when GPUs 0 and 1 are free" | `/wait gpu 0 1` |
+| any shell command to succeed | "wait until there are 4 checkpoints" | `/wait cmd "test $(ls out/*.pt \| wc -l) -ge 4"` |
+
+Each works on any machine you can ssh into, or on your own machine with `on local`.
+
+## Why not just ask Claude for a loop?
+
+Claude can wait for a remote job without this mod. It writes a loop and runs it in the background, like this one:
+
+```sh
+ssh gpu-box 'while pgrep -f "train.py" > /dev/null; do sleep 60; done'
+```
+
+It mostly works. Here is what broke for us in a month of runs on our own GPU server:
+
+| What broke | What remote-wait does |
+|---|---|
+| `pgrep -f` found the loop itself, so the loop never ended | leaves its own check out of the process list |
+| the tunnel dropped, and Claude was told the job had finished | opens a new ssh connection for every check |
+| a shell mistake made every check fail, silently, for four hours | turns the line above the prompt yellow, and tells you after 30 minutes |
+| finished jobs went unnoticed for two hours | runs tested checks, and reports what it sees from the first one |
+| progress bars (`\r`) confused the search in the log | treats `\r` as a line break |
+| a `grep` with no match looked like a failed check, and events were lost | never reads an answer cut short as a result |
+
+Claude Code already wakes Claude when a command it started on your own machine ends. remote-wait covers the rest:
+other machines, clusters, and jobs Claude did not start.
+
+<details>
+<summary><b>If something goes wrong</b></summary>
+
+- **"refused the check"**: run `ssh <host>` once in your terminal to accept the host key, or `ssh-add` your key.
+- **"scontrol not found"**: add SLURM's `bin` folder to `PATH` in `~/.bashrc` on the login node.
+- **A process wait never ends**: the name matches another process too. Use a more specific name, or the pid.
+- **No line above the prompt**: check that `/plugin` lists remote-wait as enabled. After an update, run `/reload-plugins`.
+
+</details>
+
+<details>
+<summary><b>What runs on your server</b></summary>
+
+Each check runs one command on your machine,
+`ssh -T -o BatchMode=yes -o ConnectTimeout=20 <host> sh -s`, and sends it a short POSIX shell script that
+prints the host's time and then reads:
+
+- `ps` for a process;
+- `test -e` for a file;
+- `tail -c` for a log, reading only what is new since the last check;
+- `nvidia-smi --query-gpu=index,memory.used` for GPUs;
+- `scontrol show job` for a SLURM job, and `sacct` once the scheduler has forgotten it;
+- your command, for `cmd`, which you can read in the transcript.
+
+Nothing is installed or left running on the server, and the mod calls no other service.
+
+</details>
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to run the mod
+from a clone, run the tests (including real checks against SLURM in a container) and add a new kind of wait.
+
+If remote-wait saves you a few hours of babysitting, a star helps others find it.
 
 ## License
 

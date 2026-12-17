@@ -1,4 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
+
+import { parseWait, words } from '../hooks/commands'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
@@ -23,6 +25,7 @@ async function world($: Engine, on: On, answers: Answer[]) {
   const scripts: string[] = []
   const argvs: string[][] = []
   on('tool.register', (_, e) => ({ value: { tool: `mcp__remote-wait__${e.name}` } }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.notify', () => ({ value: { isSent: true, channel: 'client' } }))
   on('prompt.submit', (_, e) => {
     prompts.push(e.text)
@@ -273,4 +276,47 @@ test('a SLURM array is done when every task is, and names the tasks that failed'
   expect(await wait($, { host: 'c', kind: 'slurm_job', job_id: '500', label: 'array' })).toContain('Now: 1 COMPLETED, 1 RUNNING, 1 PENDING')
   await w.clock.advance(60_000)
   expect(w.prompts[0]).toContain('❌ "array" failed on c: job 500: 2 COMPLETED, 1 TIMEOUT (500_2)')
+})
+
+test('/wait reads a command line into a wait', () => {
+  expect(words(`log ~/run.log "RUN COMPLETE" on gpu-box`)).toEqual(['log', '~/run.log', 'RUN COMPLETE', 'on', 'gpu-box'])
+  expect(parseWait('slurm 48213 on cluster -- plot the loss', '')).toMatchObject({ host: 'cluster', kind: 'slurm_job', job_id: '48213', label: 'SLURM 48213', then: 'plot the loss' })
+  expect(parseWait('proc train.py --log ~/run.log --error Traceback', 'gpu-box')).toMatchObject({
+    host: 'gpu-box',
+    kind: 'process_exits',
+    pattern: 'train\\.py',
+    log: '~/run.log',
+    error_regex: 'Traceback',
+  })
+  expect(parseWait('proc 4242 on vm', '')).toMatchObject({ kind: 'process_exits', pid: 4242, label: 'pid 4242' })
+  expect(parseWait(`log ~/run.log "loss: 0.1 (best)" on vm`, '')).toMatchObject({ regex: 'loss: 0\\.1 \\(best\\)', label: 'run.log: loss: 0.1 (best)' })
+  expect(parseWait('gpu 0 1 on lab --every 30 --label free', '')).toMatchObject({ kind: 'gpu_free', gpus: [0, 1], every_seconds: 30, label: 'free' })
+  expect(parseWait(`cmd "test -e ~/done" on vm`, '')).toMatchObject({ kind: 'command_succeeds', command: 'test -e ~/done' })
+  expect(parseWait('file ~/out/m.json on vm', '')).toMatchObject({ kind: 'file_exists', path: '~/out/m.json', label: 'm.json' })
+  expect(parseWait('slurm 48213', '')).toContain('On which machine?')
+  expect(parseWait('train', 'vm')).toContain('What should I wait for?')
+  expect(parseWait('log ~/run.log', 'vm')).toContain('a path and the text')
+  expect(parseWait('gpu --every', 'vm')).toContain('--every needs a value')
+})
+
+/** A slash command as the person types it at the prompt. */
+function typed($: Engine, command: string, args = '') {
+  return $.command.run({ command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 100 } })
+}
+
+test('/wait starts a wait with no model call, and /waits lists and cancels', { options: { defaultHost: 'cluster' } }, async ($, on) => {
+  const w = await world($, on, [ok(`${MARK} src 0`, sc({}))])
+  const started = await typed($, 'wait', '48213 -- tell me')
+  expect(started.text).toContain('What should I wait for?')
+  const run = await typed($, 'wait', 'slurm 48213 -- summarise it')
+  expect(run.text).toContain('⏳ Waiting (w1): SLURM job 48213 ends on cluster')
+  expect(run.text).toContain('Claude is woken when it happens.')
+  expect(run.text).not.toContain('end your turn')
+  expect(run.context?.[0]).toContain('The person ran /wait slurm 48213 -- summarise it')
+  expect(w.argvs[0]).toEqual(expect.arrayContaining(['ssh', 'cluster', 'sh -s']))
+  expect((await typed($, 'waits')).text).toContain('w1 "SLURM 48213" on cluster')
+  expect((await typed($, 'waits', 'cancel w1')).text).toContain('Cancelled w1 ("SLURM 48213")')
+  expect((await typed($, 'waits')).text).toContain('No waits.')
+  await w.clock.advance(600_000)
+  expect(w.scripts).toHaveLength(1)
 })
