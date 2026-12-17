@@ -56,7 +56,14 @@ sequenceDiagram
 
 ![Claude starts a wait on a remote server and stops; the line above the prompt follows the training log; when the log says RUN COMPLETE, Claude wakes up and reports the final loss](docs/media/demo-short.gif)
 
-<sub>A real run on a remote Ubuntu server, recorded from the terminal, with the waiting sped up.</sub>
+<sub>Recorded from the terminal against a real remote server. The training script is a stand-in, and the waiting is sped up.</sub>
+
+If the run crashes, the wait doesn't sit there until a RUN COMPLETE that will never come. Here the training runs
+out of GPU memory at epoch 5. `--error` catches the traceback at the next check, and Claude tells you what went wrong:
+
+![The /wait command watches train.log for RUN COMPLETE with an error pattern; the training runs out of GPU memory; at the next check Claude is woken with the traceback and explains the crash in two sentences](docs/media/demo-crash.gif)
+
+<sub>Same server; this stand-in crashes on purpose.</sub>
 
 ## Features
 
