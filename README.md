@@ -14,12 +14,16 @@ It waits for your jobs on remote machines and SLURM clusters, and wakes up when 
 </p>
 
 You start a three-hour training run on a GPU server and tell Claude: *"when it finishes, read the results and
-plot the loss."* Then nothing happens. **Claude Code only acts when you send it a message**, so it has no way to
-notice that the run has finished. You come back hours later, ask, and only then does the work start.
+plot the loss."* Claude can't sit and watch, because it only acts when it gets a message. So it does what you would
+do in a hurry: it writes a small ssh loop that checks every minute.
 
-**remote-wait gives Claude an alarm clock.** Claude says what to wait for and stops. The mod checks the machine
-over ssh, shows you how the job is doing, and the moment the job ends it wakes Claude up. Claude reads the
-results and makes the plot, and the answer is waiting for you when you come back.
+That loop is harder to get right than it looks. We used loops like that for a month of training runs, and they
+broke in [six different ways](#why-not-just-ask-claude-for-a-loop). One kept finding itself and never ended.
+Another went quiet for four hours, and nobody noticed.
+
+**remote-wait is the loop we wish we'd had from the start.** Claude says what to wait for and stops. The mod checks
+the machine over ssh, shows you how the job is doing, and wakes Claude the moment the job ends or fails. When you
+come back, the plot is already there.
 
 ## How it works
 
@@ -145,20 +149,27 @@ Keep Claude Code open and the computer awake: the checks run inside Claude Code.
 
 Each works on any machine you can ssh into, or on your own machine with `on local`.
 
-## Why not just a loop?
+## Why not just ask Claude for a loop?
 
-Without the mod, Claude waits for a remote job by writing a loop like this one and running it in the background:
+Claude can wait for a remote job without this mod. It writes a loop and runs it in the background, like this one:
 
 ```sh
 ssh gpu-box 'while pgrep -f "train.py" > /dev/null; do sleep 60; done'
 ```
 
-This loop never ends: on gpu-box, the shell running it has `train.py` in its own command line, so `pgrep`
-always finds it. Even a correct loop ends when the connection drops, and Claude is then told that the command
-has finished. remote-wait matches processes after the list comes back (leaving out the check itself),
-reconnects at every check, and costs nothing while it waits.
+Most of the time that works. Here are the six times it didn't, from a month of runs on our own GPU server, and
+what remote-wait does about each one:
 
-Claude Code already wakes Claude when a command it started **on your own machine** ends. remote-wait is for
+| What went wrong | What remote-wait does |
+|---|---|
+| The loop above never ended. On the server, the shell running it has `train.py` in its own command line, so `pgrep` always found something. | It gets the process list back and leaves out its own check before looking for the name. |
+| The tunnel dropped for a few seconds. The ssh session died, the loop with it, and Claude was told the command had finished. | Every check is a new ssh connection. A dropped one costs a single check. |
+| A small shell mistake (zsh does not split a variable into words) made every check fail. The loop said nothing for four hours. | A failing check turns the line above the prompt yellow. After 30 minutes of failures, you and Claude both hear about it. |
+| A watcher read its input wrongly and missed jobs that had finished. It took two hours to notice. | The checks are written once and tested, against a real SLURM too. The first one runs right away and tells Claude what it sees. |
+| Progress bars redraw their line with `\r`, which confused the search in the log. | Every piece between two `\r` counts as a line. |
+| A check that ended with a `grep` finding nothing looked like a failed check, and the loop skipped events. | Every check ends with a marker line. An answer without it counts as no answer, never as a result. |
+
+Claude Code already tells Claude when a command it started **on your own machine** ends. remote-wait is for
 everything else: other machines, clusters, jobs someone else started, and conditions that are not a command ending.
 
 ## If something goes wrong
