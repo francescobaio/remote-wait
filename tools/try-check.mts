@@ -2,9 +2,11 @@
 //
 //   node --experimental-strip-types tools/try-check.mts <host|local> '<cases as JSON>'
 //
-// Each case is [name, condition] or [name, condition, offset]: a condition as the
-// wait tool builds it (see types/index.d.ts), and for log_matches the byte offset
-// already read (-1 asks only for the size).
+// Each case is [name, condition, offset?, log?, logOffset?]: a condition as the
+// wait tool builds it (see types/index.d.ts); for log_matches the byte offset
+// already read (-1 asks only for the size); a log to follow beside it,
+// {"path": ..., "error_regex": ...}, and the bytes of it already scanned (-1:
+// only what is written from now).
 
 import { spawnSync } from 'node:child_process'
 
@@ -18,10 +20,10 @@ if (!host || !json) {
 
 const SSH = ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=2']
 
-for (const [name, condition, offset = 0] of JSON.parse(json)) {
+for (const [name, condition, offset = 0, log, logOffset = -1] of JSON.parse(json)) {
   const [cmd, args] = host === 'local' ? ['sh', ['-s']] : ['ssh', [...SSH, host, 'sh -s']]
   const started = Date.now()
-  const run = spawnSync(cmd, args, { input: script(condition, offset), encoding: 'utf8', timeout: 120_000 })
-  const verdict = judge(condition, { exitCode: run.status ?? 1, stdout: run.stdout ?? '', stderr: run.stderr ?? '' }, offset)
+  const run = spawnSync(cmd, args, { input: script(condition, offset, log, logOffset), encoding: 'utf8', timeout: 120_000 })
+  const verdict = judge(condition, { exitCode: run.status ?? 1, stdout: run.stdout ?? '', stderr: run.stderr ?? '' }, offset, log, logOffset)
   console.log(`${String(name).padEnd(24)} ${String(Date.now() - started).padStart(5)} ms  ${JSON.stringify(verdict)}`)
 }

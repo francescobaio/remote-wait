@@ -73,9 +73,15 @@ Claude turns the request into one of five conditions:
 | `gpu_free` | `nvidia-smi` shows each chosen GPU at or below a memory limit (1000 MB by default) | `gpus: [0, 1]` |
 | `command_succeeds` | a shell command exits with 0 | `command: "test $(ls out/*.pt \| wc -l) -ge 4"` |
 
-`host` is an ssh destination, or `local` for the machine Claude runs on. A wait also takes
-`every_seconds` (60 by default, from 15 to 3600), `timeout_hours` (12 by default, 72 at most) and `then`,
-a note Claude gets back when the wait ends. Claude has `wait_list` and `wait_cancel` too.
+`host` is an ssh destination, or `local` for the machine Claude runs on. Any wait can also follow a log:
+
+- `log`: the job's log file. Its newest line is shown while waiting, and its last 20 lines come with the
+  message when the wait ends. For `log_matches` it is the file being watched.
+- `error_regex`: a line written to `log` after the wait starts that matches it (such as
+  `Traceback|out of memory|Killed`) ends the wait at once, as failed.
+
+A wait also takes `every_seconds` (60 by default, from 15 to 3600), `timeout_hours` (12 by default,
+72 at most) and `then`, a note Claude gets back when the wait ends. Claude has `wait_list` and `wait_cancel` too.
 
 Claude Code already tells Claude when a command it started in the background **on your own
 machine** ends. remote-wait is for everything else: other machines, jobs someone else started,
@@ -88,7 +94,8 @@ and conditions that are not a command ending.
 | The wait starts | The `wait` call, and its answer: what the first check found (`Now: last line: epoch 2/10 loss 1.5532`) |
 | While it runs | A line above the prompt: `⠼ training run  gpu-server · 25 s  last line: epoch 5/10 loss 0.8564  next check 13 s [ Cancel ]` |
 | The host stops answering | The line turns yellow with the reason. After 30 minutes, a notification, and one message to Claude starting with ⚠ |
-| It's done | A message that starts a turn: `✅ "training run" is done on gpu-server: the log has the line: RUN COMPLETE final loss 0.3175` |
+| It's done | A message that starts a turn: `✅ "training run" is done on gpu-server: the log has the line: RUN COMPLETE final loss 0.3175`, with the last lines of the followed log |
+| The job crashes | With `error_regex`, at once: `❌ "training run" failed on gpu-server: train.log has the line: RuntimeError: CUDA out of memory` |
 | It times out | A message starting with ⌛, with what the last check saw |
 
 ## What it runs
@@ -109,6 +116,8 @@ host's UTC time and then reads:
 - `test -e <path>` for `file_exists`;
 - `wc -c`, then `tail -c +<offset> | head -c 1048576` for `log_matches`, so each check reads only what
   is new, at most 1 MiB;
+- for a followed `log`: `tail -c 8192` for its last lines and, with `error_regex`, the bytes written
+  since the last check, at most 256 KiB;
 - `nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits` for `gpu_free`;
 - the command itself for `command_succeeds`, in a subshell with no standard input.
 

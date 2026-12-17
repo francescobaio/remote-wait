@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `log`: any wait can follow the job's log. Its newest line shows on the line above the prompt, and its last 20 lines come with the message when the wait ends.
+- `error_regex`: a new line of that log matching it ends the wait at once, with a ❌ message.
+- A process wait that matches several processes names one of them.
+- A log line that quotes the mod's own marks is read as a log line.
+
 ## 0.1.0
 
 First release.
