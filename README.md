@@ -102,6 +102,11 @@ For SLURM, `scontrol` must be on the machine you ssh to, usually the login node.
 
 > Tell me when both GPUs on lab-server are free, then start `eval.sh` there.
 
+The mod comes with a skill, `remote-jobs`, that Claude loads by itself when a job runs on another machine. It
+starts the job so that it outlives the ssh connection, submits SLURM jobs with `sbatch --parsable`, picks the error
+lines worth watching, and on a crash reads the log and explains what went wrong. Without it, Claude tends to
+launch the job with a command that stays open until the job ends, so the wait starts too late.
+
 **Or type a command.** It starts the wait at once, without asking Claude:
 
 ```
