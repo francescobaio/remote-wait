@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Claude Code ${{ matrix.claude }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        claude: ['2.1.352', latest]
+    env:
+      DISABLE_AUTOUPDATER: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code@${{ matrix.claude }} && claude --version
+      - name: Validate the marketplace and the mod
+        run: claude plugin validate .
+      - name: Test the mod
+        run: claude plugin test .
+      - name: Run real checks in this runner's shell
+        run: |
+          printf 'epoch 1/2\rpartial\nRUN COMPLETE  final loss 0.31\n' > /tmp/train.log
+          out=$(node --experimental-strip-types tools/try-check.mts local '[["log", {"kind": "log_matches", "path": "/tmp/train.log", "regex": "RUN COMPLETE"}], ["file", {"kind": "file_exists", "path": "~"}], ["none", {"kind": "process_exits", "pattern": "no_such_job_xyz"}], ["cmd", {"kind": "command_succeeds", "command": "true"}]]')
+          echo "$out"
+          test "$(echo "$out" | grep -c '"kind":"met"')" -eq 4
