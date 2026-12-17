@@ -3,6 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { RemoteWait, RemoteWaitCondition, RemoteWaitLog } from '../types'
 import { describe, duration, judge, script, type LogSeen, type Verdict } from './checks'
+import { parseWait, WAIT_USAGE } from './commands'
 
 const waits = atom({ plugin: 'remote-wait', key: 'waits' } as const, [] as RemoteWait[])
 const seq = atom({ plugin: 'remote-wait', key: 'seq' } as const, 0)
@@ -364,7 +365,9 @@ function listText(list: RemoteWait[], now: number): string {
     .join('\n')
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  const defaultHost = typeof options.defaultHost === 'string' ? options.defaultHost : ''
+
   on('session.start', async ($, e, next) => {
     await $.tool.register({
       name: 'wait',
@@ -389,6 +392,17 @@ export const register: Register = on => {
       inputSchema: { type: 'object', properties: {} },
       isConcurrencySafe: true,
       searchHint: 'list remote waits status',
+    })
+    await $.command.register({
+      name: 'wait',
+      description: 'Wait for a job on a remote machine; Claude is woken when it ends',
+      argumentHint: '<slurm|proc|log|file|gpu|cmd> … [on <host>] [-- note for Claude]',
+    })
+    await $.command.register({
+      name: 'waits',
+      description: 'List the running waits, or stop one: /waits cancel <id|all>',
+      argumentHint: '[cancel <id|all>]',
+      immediate: true,
     })
     $.clock.every(TICK_MS, () => {
       void tick($)
@@ -416,6 +430,33 @@ export const register: Register = on => {
   })
 
   on('tool.run', { tool: 'mcp__remote-wait__wait_list' }, async $ => text(listText(await read($, waits), await $.clock.now())))
+
+  // /wait starts a wait without a model call; Claude is told, and woken when it ends.
+  on('command.run', { command: 'wait' }, async ($, e) => {
+    const args = e.args ?? ''
+    const input = parseWait(args, defaultHost)
+    if (typeof input === 'string') return { text: input }
+    const r = await start($, input)
+    const said = 'deny' in r ? `Not started: ${r.deny}` : r.result
+    // The tool's answer speaks to Claude; the person gets its first line and how to follow the wait.
+    const shown = said.startsWith('⏳') ? `${said.split('\n')[0]}\nClaude is woken when it happens. /waits lists the waits; /waits cancel <id> stops one.` : said
+    return { text: shown, context: [`The person ran /wait ${args}. remote-wait answered:\n${said}`] }
+  })
+
+  on('command.run', { command: 'waits' }, async ($, e) => {
+    const args = (e.args ?? '').trim()
+    const [verb, id] = args === '' ? [] : args.split(/\s+/)
+    const list = await read($, waits)
+    if (verb === 'cancel') {
+      const gone = id === 'all' ? list : list.filter(w => w.id === id)
+      if (gone.length === 0) return { text: `No wait ${id ?? ''}. ${listText(list, await $.clock.now())}` }
+      await update($, waits, l => l.filter(w => !gone.some(g => g.id === w.id)))
+      const text = `Cancelled ${gone.map(w => `${w.id} ("${w.label}")`).join(', ')}.`
+      return { text, context: [`The person ran /waits ${args}: ${text}`] }
+    }
+    if (verb) return { text: `/waits lists the waits; /waits cancel <id|all> stops them.` }
+    return { text: list.length === 0 ? `No waits.\n\n${WAIT_USAGE}` : listText(list, await $.clock.now()), isTextDisplayOnly: true }
+  })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const list = await read($, waits)

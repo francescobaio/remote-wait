@@ -29,15 +29,15 @@ then carries on by itself: it reads the results, makes the plot, and tells you.
 
    Answer `y` to add the marketplace, then pick a scope (user, to have it in every project).
    From a shell, the same is `claude plugin install remote-wait --marketplace francescobaio/remote-wait`.
-2. Restart Claude Code. `/plugin` now lists `remote-wait` as enabled.
+2. It is active at once, in this session and the next ones: `/plugin` lists `remote-wait` as enabled.
 3. Check that Claude can reach your server without a password: `ssh <your-server> true` in your own
    terminal must succeed without asking anything. That is all the setup: nothing is installed on the server.
 
-Update later with `claude plugin update remote-wait@remote-wait`, then restart Claude Code.
+Update later with `claude plugin update remote-wait@remote-wait`, then `/reload-plugins`.
 
 ## Use
 
-You don't call anything yourself. Ask Claude in your own words, and say what to do when it's done:
+Ask Claude in your own words, and say what to do when it's done:
 
 > The training run on gpu-box writes `~/runs/exp3/train.log`. Wait until it says RUN COMPLETE, then plot the loss curve.
 
@@ -46,6 +46,22 @@ You don't call anything yourself. Ask Claude in your own words, and say what to 
 > Tell me when both GPUs on lab-server are free, then start `eval.sh` there.
 
 > My colleague's job `train.py` is running on gpu-box and logs to `~/runs/exp3/train.log`. Wake me when it ends, or at once if it crashes.
+
+Or type a command. It starts the wait at once, without asking Claude, and Claude is woken when it ends:
+
+```
+/wait slurm 48213 on cluster -- summarise the results
+/wait proc train.py on gpu-box --log ~/runs/exp3/train.log --error Traceback
+/wait log ~/runs/exp3/train.log "RUN COMPLETE" on gpu-box
+/wait gpu 0 1 on lab-server
+/wait file ~/runs/exp3/metrics.json on gpu-box
+/wait cmd "test -e ~/runs/exp3/done" on gpu-box
+/waits                  # list the waits
+/waits cancel w2        # stop one (or: all)
+```
+
+What follows `--` is a note for Claude: what to do when the wait ends. `--every <seconds>` and `--label <name>`
+work with every kind. Set a **default host** in `/config` (remote-wait → Default host) and `on <host>` can be left out.
 
 What happens next:
 
@@ -188,7 +204,7 @@ kept in the session's state: they survive a reload of the mod, and closing Claud
 - **"scontrol not found".** On many clusters SLURM is loaded by a module in your login shell, but checks run in a non-interactive one. Add SLURM's `bin` folder to `PATH` in a file your shell reads when not interactive (`~/.bashrc` for bash over ssh), and check with `ssh <host> 'command -v scontrol'`.
 - **A SLURM job "is no longer known to the scheduler".** It ended long enough ago that the controller forgot it, and accounting is off, so `sacct` can't say how it ended. Its output file still can.
 - **"nvidia-smi failed".** The driver is not loaded, or `nvidia-smi` is not on the `PATH` of a non-interactive shell on that machine.
-- **No line above the prompt.** Check that `/plugin` lists `remote-wait` as enabled (restart Claude Code after installing), and that the band above the prompt is not collapsed by the toggle at its right end.
+- **No line above the prompt.** Check that `/plugin` lists `remote-wait` as enabled (after an update, run `/reload-plugins`), and that the band above the prompt is not collapsed by the toggle at its right end.
 - **The wake-up comes late.** It comes at the first check after the job ends: up to `every_seconds` later, plus the time ssh takes to connect (a second or two through a tunnel).
 
 ## Develop
