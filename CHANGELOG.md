@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The `remote-jobs` skill: how to start a job on a remote machine so that it outlives the ssh connection, submit to SLURM, choose `error_regex`, and what to do when woken. Claude loads it by itself.
+
 ## 0.2.0
 
 - `/wait` starts a wait from a command line, without a model call: `/wait slurm 48213 on cluster -- summarise it`. `/waits` lists the waits and `/waits cancel <id|all>` stops them. A default host can be set in `/config`.
