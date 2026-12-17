@@ -46,11 +46,9 @@ sequenceDiagram
     Claude->>You: The run finished. Final loss 0.3175
 ```
 
-1. Claude starts a wait with a machine, a condition and a short name. The mod checks once right away and tells
-   Claude what it sees. If the job has already ended, or ssh refuses for good (an unknown host, a rejected key), no wait starts.
-2. Then it checks again every minute. Each check sends a small shell script over ssh and reads the answer.
-3. When the job is done or has failed, the mod sends a message to the session. That message starts a new turn,
-   as if you had typed it, and Claude goes on from there.
+Claude starts the wait and ends its turn. The mod checks the server right away, then every minute, each time over a
+new ssh connection. When the job is done or has failed, it sends the session a message, and Claude carries on
+from there as if you had typed it.
 
 ## Demo
 
@@ -129,17 +127,9 @@ doing, with a Cancel button:
 ⠼ training run  gpu-box · 25 s  last line: epoch 5/10 loss 0.8564  next check 13 s [ Cancel ]
 ```
 
-**When it ends**, Claude wakes up with a message saying how it ended, with the last lines of the log when it
-follows one:
-
-| The message says | When |
-|---|---|
-| **done** | the job finished, or the SLURM job ended as COMPLETED |
-| **failed** | an error line appeared in the log, or the SLURM job ended as FAILED, TIMEOUT, OUT_OF_MEMORY, CANCELLED and the like |
-| **gave up** | it took longer than the time limit (12 hours, unless you ask for another, up to 72) |
-
-If the server stops answering, the line above the prompt turns yellow and the wait keeps retrying. After 30 minutes
-without an answer you get a notification, and Claude gets one message about it.
+**When it ends**, Claude wakes up with a message saying the job is **done**, has **failed** (an error line in the
+log, or a SLURM job that failed, timed out or ran out of memory) or took too long (12 hours by default), with the
+last lines of the log. If the server stops answering, the line turns yellow and the wait keeps retrying.
 
 Keep Claude Code open and the computer awake: the checks run inside Claude Code.
 
@@ -164,31 +154,29 @@ Claude can wait for a remote job without this mod. It writes a loop and runs it 
 ssh gpu-box 'while pgrep -f "train.py" > /dev/null; do sleep 60; done'
 ```
 
-Most of the time that works. Here are the six times it didn't, from a month of runs on our own GPU server, and
-what remote-wait does about each one:
+It mostly works. Here is what broke for us in a month of runs on our own GPU server:
 
-| What went wrong | What remote-wait does |
+| What broke | What remote-wait does |
 |---|---|
-| The loop above never ended. On the server, the shell running it has `train.py` in its own command line, so `pgrep` always found something. | It gets the process list back and leaves out its own check before looking for the name. |
-| The tunnel dropped for a few seconds. The ssh session died, the loop with it, and Claude was told the command had finished. | Every check is a new ssh connection. A dropped one costs a single check. |
-| A small shell mistake (zsh does not split a variable into words) made every check fail. The loop said nothing for four hours. | A failing check turns the line above the prompt yellow. After 30 minutes of failures, you and Claude both hear about it. |
-| A watcher read its input wrongly and missed jobs that had finished. It took two hours to notice. | The checks are written once and tested, against a real SLURM too. The first one runs right away and tells Claude what it sees. |
-| Progress bars redraw their line with `\r`, which confused the search in the log. | Every piece between two `\r` counts as a line. |
-| A check that ended with a `grep` finding nothing looked like a failed check, and the loop skipped events. | Every check ends with a marker line. An answer without it counts as no answer, never as a result. |
+| `pgrep -f` found the loop itself, so the loop never ended | leaves its own check out of the process list |
+| the tunnel dropped, and Claude was told the job had finished | opens a new ssh connection for every check |
+| a shell mistake made every check fail, silently, for four hours | turns the line above the prompt yellow, and tells you after 30 minutes |
+| finished jobs went unnoticed for two hours | runs tested checks, and reports what it sees from the first one |
+| progress bars (`\r`) confused the search in the log | treats `\r` as a line break |
+| a `grep` with no match looked like a failed check, and events were lost | never reads an answer cut short as a result |
 
-Claude Code already tells Claude when a command it started **on your own machine** ends. remote-wait is for
-everything else: other machines, clusters, jobs someone else started, and conditions that are not a command ending.
+Claude Code already wakes Claude when a command it started on your own machine ends. remote-wait covers the rest:
+other machines, clusters, and jobs Claude did not start.
 
-## If something goes wrong
+<details>
+<summary><b>If something goes wrong</b></summary>
 
-- **"refused the check, and trying again will not help".** ssh needed something interactive. Run `ssh <host>`
-  once in your terminal to accept the host key, or add your key to the agent with `ssh-add`. If the message
-  says *Could not resolve hostname*, the host name or alias is misspelt.
-- **"scontrol not found".** On many clusters SLURM is loaded only in interactive shells. Add its `bin` folder
-  to `PATH` in `~/.bashrc`, and check with `ssh <host> 'command -v scontrol'`.
-- **A process wait never ends.** The name also matches another process: use a more specific name, or the pid.
-- **"nvidia-smi failed".** The driver is not loaded, or `nvidia-smi` is not on the `PATH` of a non-interactive shell.
-- **No line above the prompt.** Check that `/plugin` lists remote-wait as enabled; after an update, run `/reload-plugins`.
+- **"refused the check"**: run `ssh <host>` once in your terminal to accept the host key, or `ssh-add` your key.
+- **"scontrol not found"**: add SLURM's `bin` folder to `PATH` in `~/.bashrc` on the login node.
+- **A process wait never ends**: the name matches another process too. Use a more specific name, or the pid.
+- **No line above the prompt**: check that `/plugin` lists remote-wait as enabled. After an update, run `/reload-plugins`.
+
+</details>
 
 <details>
 <summary><b>What runs on your server</b></summary>
