@@ -1,6 +1,6 @@
 {
   "name": "remote-wait",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Claude waits for jobs on remote machines (a SLURM job, a process, a log line, a file, free GPUs, any command) and is woken when they finish",
   "author": {
     "name": "Francesco Baiocchi",
