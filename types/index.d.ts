@@ -5,6 +5,13 @@ export type RemoteWaitCondition =
   | { kind: 'gpu_free'; gpus?: number[]; max_memory_mb?: number }
   | { kind: 'command_succeeds'; command: string }
 
+/**
+ * A log the wait follows beside its condition: its newest line is shown while
+ * waiting, its last lines come with the message, and with `error_regex` a new
+ * line matching it ends the wait as failed.
+ */
+export type RemoteWaitLog = { path: string; error_regex?: string }
+
 export type RemoteWait = {
   id: string
   label: string
@@ -28,6 +35,11 @@ export type RemoteWait = {
   isFailureNotified?: boolean
   /** Bytes of the log already read (log_matches). */
   offset?: number
+  log?: RemoteWaitLog
+  /** Bytes of `log` already scanned for `error_regex`. */
+  logOffset?: number
+  /** The newest line of `log` at the last check. */
+  logLast?: string
 }
 
 declare module 'claude-code' {

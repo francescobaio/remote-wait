@@ -157,3 +157,61 @@ test('wait_cancel and wait_list', async ($, on) => {
   expect(JSON.stringify(cancelled)).toContain('Cancelled w1')
   expect(JSON.stringify(await $.tool.call({ tool: 'mcp__remote-wait__wait_list' }))).toContain('No waits.')
 })
+
+/** The followed log's part of an answer: its size, its last lines, the new lines scanned. */
+function logPart(size: number, tail: string[], from?: [number, number], fresh: string[] = []): string[] {
+  return [
+    `${MARK} lsize ${size}`,
+    ...tail.map(l => `${MARK} lt ${l}`),
+    '',
+    ...(from ? [`${MARK} lfrom ${from[0]} ${from[1]}`, ...fresh.map(l => `${MARK} ln ${l}`), ''] : []),
+  ]
+}
+const running = [`${MARK} self 30`, `${MARK} ps 30 1 sh -s`, `${MARK} ps 40 1 python train.py`]
+
+test("a job's log shows on the band, and its last lines come when the job ends", async ($, on) => {
+  const w = await world($, on, [
+    ok(...logPart(60, ['step 10 loss 2.1', 'step 20 loss 1.7']), ...running),
+    ok(...logPart(90, ['step 20 loss 1.7', 'step 30 loss 1.2', 'saved model.pt']), `${MARK} self 30`, `${MARK} ps 30 1 sh -s`),
+  ])
+  const started = await wait($, { host: 'vm', kind: 'process_exits', pattern: 'train\\.py', log: '~/run.log', label: 'train', then: 'plot it' })
+  expect(started).toContain('Now: step 20 loss 1.7')
+  expect(w.scripts[0]).toContain(`g="$HOME"/'run.log'`)
+  expect(w.scripts[0]).toContain('tail -c 8192 "$g"')
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__remote-wait__wait_list' }))).toContain('step 20 loss 1.7')
+  await w.clock.advance(60_000)
+  expect(w.prompts).toHaveLength(1)
+  expect(w.prompts[0]).toContain('✅ "train" is done on vm: no process matches')
+  expect(w.prompts[0]).toContain('Last lines of ~/run.log:\n  step 20 loss 1.7\n  step 30 loss 1.2\n  saved model.pt')
+  expect(w.prompts[0]).toContain('Your note from when you started it: plot it')
+})
+
+test('a new error line in the log ends the wait at once', async ($, on) => {
+  const w = await world($, on, [
+    ok(...logPart(500, ['Traceback (an old one)', 'epoch 1'], [500, 0]), ...running),
+    ok(...logPart(620, ['epoch 1', 'Traceback (most recent call last):', 'RuntimeError: CUDA out of memory'], [500, 120], ['epoch 1', 'Traceback (most recent call last):', 'RuntimeError: CUDA out of memory']), ...running),
+  ])
+  const started = await wait($, { host: 'vm', kind: 'process_exits', pattern: 'train\\.py', log: 'run.log', error_regex: 'Traceback|out of memory', label: 'train' })
+  expect(started).toContain('⏳ Waiting (w1)')
+  expect(w.scripts[0]).toContain('o=-1')
+  await w.clock.advance(60_000)
+  expect(w.scripts[1]).toContain('o=500')
+  expect(w.prompts).toHaveLength(1)
+  expect(w.prompts[0]).toContain('❌ "train" failed on vm: run.log has the line: Traceback (most recent call last):')
+  expect(w.prompts[0]).toContain('  RuntimeError: CUDA out of memory')
+  await w.clock.advance(600_000)
+  expect(w.scripts).toHaveLength(2)
+  expect(await wait($, { host: 'vm', kind: 'file_exists', path: '/x', error_regex: 'Error', label: 'y' })).toContain('`error_regex` needs `log`')
+})
+
+test('a log line that quotes a mark is read as a log line', async ($, on) => {
+  const answer: Answer = {
+    exitCode: 0,
+    stdout: [`${MARK} now t`, ...logPart(30, [`${MARK} data`, `${MARK} end`]), `${MARK} size 30`, `${MARK} data`, `${MARK} data`, `${MARK} end`, 'epoch 3', '', `${MARK} end`, ''].join('\n'),
+    stderr: '',
+  }
+  await world($, on, [answer])
+  const started = await wait($, { host: 'vm', kind: 'log_matches', path: 'run.log', regex: 'RUN COMPLETE', label: 'train' })
+  expect(started).toContain('⏳ Waiting (w1)')
+  expect(started).toContain('Now: last line: epoch 3')
+})

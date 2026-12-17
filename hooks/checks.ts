@@ -1,7 +1,7 @@
 // What a check sends to the machine and how its answer is read.
 // Pure functions: no `$`, so the tests can drive them directly.
 
-import type { RemoteWaitCondition } from '../types'
+import type { RemoteWaitCondition, RemoteWaitLog } from '../types'
 
 export const MARK = '__RW__'
 
@@ -20,6 +20,41 @@ export function quotePath(path: string): string {
 /** Largest piece of a log read in one check. */
 export const LOG_CHUNK = 1_048_576
 
+/** The end of a followed log read at each check, for its newest and last lines. */
+export const TAIL_BYTES = 8192
+/** Lines of a followed log handed back when the wait ends. */
+export const TAIL_LINES = 20
+/** Largest piece of a followed log scanned for errors in one check. */
+export const SCAN_CHUNK = 262_144
+
+/**
+ * The part of a script that reads a followed log: its size, its last
+ * TAIL_BYTES, and with an error regex the bytes from `logOffset` on (-1 starts
+ * at the end: only lines written from now count). Every line is marked, and
+ * each pipe is followed by a newline, so a log that does not end in one never
+ * runs into the next mark.
+ */
+function logLines(log: RemoteWaitLog, logOffset: number): string[] {
+  const lines = [
+    `g=${quotePath(log.path)}`,
+    `if [ -f "$g" ]; then`,
+    `s=$(wc -c < "$g" | tr -d ' ')`,
+    `echo "${MARK} lsize $s"`,
+    `tail -c ${TAIL_BYTES} "$g" | tr '\r' '\n' | sed 's/^/${MARK} lt /'; echo`,
+  ]
+  if (log.error_regex !== undefined) {
+    lines.push(
+      `o=${Math.trunc(logOffset)}`,
+      `if [ "$o" -lt 0 ]; then o=$s; elif [ "$s" -lt "$o" ]; then o=0; fi`,
+      `n=$((s - o)); if [ "$n" -gt ${SCAN_CHUNK} ]; then n=${SCAN_CHUNK}; fi`,
+      `echo "${MARK} lfrom $o $n"`,
+      `if [ "$n" -gt 0 ]; then tail -c +$((o + 1)) "$g" | head -c "$n" | tr '\r' '\n' | sed 's/^/${MARK} ln /'; echo; fi`,
+    )
+  }
+  lines.push(`else echo "${MARK} lsize -1"; fi`)
+  return lines
+}
+
 /**
  * The script one check runs with `sh -s` on the machine. Every line it means
  * for us starts with MARK; anything else on stdout (login banners, warnings)
@@ -27,9 +62,11 @@ export const LOG_CHUNK = 1_048_576
  * did not run to its end (the connection dropped, the shell died).
  *
  * `offset` is the log's byte offset already read; -1 asks only for its size.
+ * `log` is a log followed beside the condition, read before it.
  */
-export function script(condition: RemoteWaitCondition, offset = 0): string {
+export function script(condition: RemoteWaitCondition, offset = 0, log?: RemoteWaitLog, logOffset = -1): string {
   const lines = [`echo "${MARK} now $(date -u +%Y-%m-%dT%H:%M:%SZ)"`]
+  if (log) lines.push(...logLines(log, logOffset))
   switch (condition.kind) {
     case 'process_exits':
       if (condition.pid !== undefined) {
@@ -77,14 +114,28 @@ export function script(condition: RemoteWaitCondition, offset = 0): string {
   return `${lines.join('\n')}\n`
 }
 
+/** What a check saw of the followed log. */
+export type LogSeen = {
+  /** Its last lines, oldest first, at most TAIL_LINES. */
+  tail: string[]
+  /** The file is not there. */
+  isMissing?: boolean
+  /** Bytes scanned for errors so far. */
+  offset?: number
+  /** The first new line matching the error regex. */
+  error?: string
+}
+
 /** What one check found. */
 export type Verdict =
   /** The check ran to its end and the condition holds. */
-  | { kind: 'met'; detail: string; hostTime?: string }
+  | { kind: 'met'; detail: string; hostTime?: string; log?: LogSeen }
   /** The check ran to its end and the condition does not hold yet. */
-  | { kind: 'not_yet'; note: string; hostTime?: string; offset?: number }
+  | { kind: 'not_yet'; note: string; hostTime?: string; offset?: number; log?: LogSeen }
   /** The check ran but could not judge (a tool on the machine failed). */
-  | { kind: 'problem'; note: string; hostTime?: string }
+  | { kind: 'problem'; note: string; hostTime?: string; log?: LogSeen }
+  /** A new line of the followed log matches its error regex. */
+  | { kind: 'failed'; detail: string; hostTime?: string; log: LogSeen }
   /** No complete answer: the connection or the shell failed. */
   | { kind: 'no_answer'; note: string; isPermanent: boolean }
 
@@ -107,17 +158,21 @@ const encoder = new TextEncoder()
 
 /**
  * Reads a check's answer. `exitCode` and `stderr` are the local command's;
- * `offset` is the log offset the script was built with.
+ * `offset`, `log` and `logOffset` are what the script was built with.
  */
 export function judge(
   condition: RemoteWaitCondition,
   answer: { exitCode: number; stdout: string; stderr: string },
   offset = 0,
+  log?: RemoteWaitLog,
+  logOffset = -1,
 ): Verdict {
   const marked: [string, string][] = []
   let data: string | undefined
   const out = answer.stdout
-  const dataAt = out.indexOf(`${MARK} data\n`)
+  // The data mark at the start of a line: a log line quoting it is marked first.
+  const dataLine = out.startsWith(`${MARK} data\n`) ? 0 : out.indexOf(`\n${MARK} data\n`)
+  const dataAt = dataLine > 0 ? dataLine + 1 : dataLine
   const head = dataAt >= 0 ? out.slice(0, dataAt) : out
   for (const line of head.split('\n')) {
     if (!line.startsWith(`${MARK} `)) continue
@@ -139,8 +194,46 @@ export function judge(
   }
   const get = (key: string) => marked.find(([k]) => k === key)?.[1]
   const all = (key: string) => marked.filter(([k]) => k === key).map(([, v]) => v)
-  const hostTime = get('now')
+  const v = judgeCondition(condition, get, all, data, offset)
+  if (!log || v.kind === 'no_answer') return v
+  const seen = seenLog(log, get, all, logOffset)
+  if (seen.error !== undefined) {
+    return { kind: 'failed', detail: `${log.path} has the line: ${cut(seen.error.trim(), 300)}`, hostTime: get('now'), log: seen }
+  }
+  return { ...v, log: seen }
+}
 
+/** What the answer shows of the followed log. */
+function seenLog(log: RemoteWaitLog, get: (key: string) => string | undefined, all: (key: string) => string[], logOffset: number): LogSeen {
+  const size = Number(get('lsize') ?? '-1')
+  if (size < 0) return { tail: [], isMissing: true, ...(logOffset >= 0 ? { offset: logOffset } : {}) }
+  // Past TAIL_BYTES the first piece is the end of a cut line.
+  const pieces = size > TAIL_BYTES ? all('lt').slice(1) : all('lt')
+  const tail = pieces
+    .map(l => l.trimEnd())
+    .filter(l => l.trim() !== '')
+    .slice(-TAIL_LINES)
+    .map(l => cut(l, 300))
+  const seen: LogSeen = { tail }
+  const from = get('lfrom')?.split(' ').map(Number)
+  if (log.error_regex !== undefined && from && from.length === 2 && from.every(Number.isFinite)) {
+    seen.offset = (from[0] ?? 0) + (from[1] ?? 0)
+    const regex = new RegExp(log.error_regex)
+    const hit = all('ln').find(l => regex.test(l))
+    if (hit !== undefined) seen.error = hit
+  }
+  return seen
+}
+
+/** The condition's own verdict, from a complete answer. */
+function judgeCondition(
+  condition: RemoteWaitCondition,
+  get: (key: string) => string | undefined,
+  all: (key: string) => string[],
+  data: string | undefined,
+  offset: number,
+): Verdict {
+  const hostTime = get('now')
   switch (condition.kind) {
     case 'process_exits': {
       if (condition.pid !== undefined) {

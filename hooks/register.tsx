@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { RemoteWait, RemoteWaitCondition } from '../types'
-import { describe, duration, judge, script, type Verdict } from './checks'
+import type { RemoteWait, RemoteWaitCondition, RemoteWaitLog } from '../types'
+import { describe, duration, judge, script, type LogSeen, type Verdict } from './checks'
 
 const waits = atom({ plugin: 'remote-wait', key: 'waits' } as const, [] as RemoteWait[])
 const seq = atom({ plugin: 'remote-wait', key: 'seq' } as const, 0)
@@ -40,6 +40,8 @@ const WAIT_DESCRIPTION = [
   'this session a message saying so (with the matching line or the command output), so after starting a wait you can',
   'end your turn. host is an ssh destination as you would type it (an alias from ~/.ssh/config works; keys only, no',
   'password prompt), or "local". The checks run with `sh -s` on the host.',
+  'When the job writes a log, pass it as `log`: the person sees its newest line while waiting, and you get its last lines',
+  'when the wait ends. Pass `error_regex` too (e.g. "Traceback|out of memory|Killed") to be woken at once if the job fails.',
   'Not needed for a command you started yourself on this machine with run_in_background: you are already told when it',
   'ends. Use it for jobs on other machines, jobs you did not start, and conditions that are not your own command ending.',
 ].join(' ')
@@ -68,6 +70,14 @@ const WAIT_SCHEMA = {
     command: { type: 'string', description: 'command_succeeds: shell command run with sh on the host; keep it quick and read-only' },
     every_seconds: { type: 'integer', description: 'seconds between checks (default 60, at least 15)' },
     timeout_hours: { type: 'number', description: 'give up after this long and say so (default 12, at most 72)' },
+    log: {
+      type: 'string',
+      description: "a log file on the host to follow beside the condition (the job's log): its newest line is shown while waiting, its last lines come with the message when the wait ends. For log_matches it is `path` when left out",
+    },
+    error_regex: {
+      type: 'string',
+      description: 'with `log`: JavaScript regular expression; a line written to the log after the wait starts that matches it ends the wait at once as failed (e.g. "Traceback|CUDA out of memory|Killed")',
+    },
     then: { type: 'string', description: 'a note to yourself, handed back in the message when the wait ends (what to do next)' },
   },
   required: ['host', 'kind', 'label'],
@@ -132,14 +142,25 @@ export function conditionOf(i: Input): RemoteWaitCondition | string {
   }
 }
 
+/** The log the input asks to follow, or why it can't be one. */
+export function logOf(i: Input, condition: RemoteWaitCondition): RemoteWaitLog | undefined | string {
+  const path = str(i.log) ?? (condition.kind === 'log_matches' ? condition.path : undefined)
+  const errorRegex = str(i.error_regex)
+  if (errorRegex === undefined) return path ? { path } : undefined
+  if (!path) return '`error_regex` needs `log`: the file to look for errors in.'
+  const bad = regexError(errorRegex)
+  return bad ? `\`error_regex\` is not a valid regex: ${bad}` : { path, error_regex: errorRegex }
+}
+
 async function check($: EngineInterface, w: RemoteWait): Promise<Verdict> {
   const offset = w.condition.kind === 'log_matches' ? (w.offset ?? (w.condition.only_new ? -1 : 0)) : 0
+  const logOffset = w.logOffset ?? -1
   try {
     const answer = await $.process.run(argvFor(w.host), {
-      stdin: script(w.condition, offset),
+      stdin: script(w.condition, offset, w.log, logOffset),
       timeoutMs: CHECK_TIMEOUT_MS,
     })
-    return judge(w.condition, answer, offset)
+    return judge(w.condition, answer, offset, w.log, logOffset)
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err)
     return { kind: 'no_answer', note: `the check did not finish: ${why.slice(0, 160)}`, isPermanent: false }
@@ -155,9 +176,30 @@ function at(hostTime: string | undefined): string {
   return hostTime ? ` (host clock ${hostTime})` : ''
 }
 
+/** What the followed log adds to a wait. */
+function withLog(w: RemoteWait, seen: LogSeen | undefined): RemoteWait {
+  if (!seen) return w
+  const last = seen.isMissing ? `${w.log?.path ?? 'the log'} not there yet` : seen.tail[seen.tail.length - 1]
+  return { ...w, ...(seen.offset !== undefined ? { logOffset: seen.offset } : {}), ...(last ? { logLast: last } : {}) }
+}
+
+/** The followed log's last lines, for a message that ends a wait. */
+function tailText(w: RemoteWait, seen: LogSeen | undefined): string {
+  if (!w.log || !seen) return ''
+  if (seen.isMissing) return `\n${w.log.path} is not there.`
+  if (seen.tail.length === 0) return `\n${w.log.path} is empty.`
+  return `\nLast lines of ${w.log.path}:\n${seen.tail.map(l => `  ${l}`).join('\n')}`
+}
+
+/** What the band and wait_list say a wait is at. */
+function stateOf(w: RemoteWait): string {
+  if (w.logLast !== undefined && w.condition.kind !== 'log_matches') return w.logLast
+  return w.lastNote ?? 'first check…'
+}
+
 /** Folds one check's verdict (not `met`) into the wait. */
 function after(w: RemoteWait, v: Verdict, now: number): RemoteWait {
-  const base = { ...w, checks: w.checks + 1, lastCheckAt: now, nextAt: now + w.everyMs }
+  const base = withLog({ ...w, checks: w.checks + 1, lastCheckAt: now, nextAt: now + w.everyMs }, 'log' in v ? v.log : undefined)
   if (v.kind === 'not_yet') {
     return {
       ...base,
@@ -168,7 +210,7 @@ function after(w: RemoteWait, v: Verdict, now: number): RemoteWait {
       isFailureNotified: false,
     }
   }
-  if (v.kind === 'met') return base
+  if (v.kind === 'met' || v.kind === 'failed') return base
   return { ...base, failingSince: w.failingSince ?? now, failNote: v.note }
 }
 
@@ -200,14 +242,16 @@ async function poll($: EngineInterface, id: string): Promise<void> {
   const now = await $.clock.now()
   const current = (await read($, waits)).find(x => x.id === id)
   if (!current) return // cancelled while the check ran
-  if (v.kind === 'met') {
+  if (v.kind === 'met' || v.kind === 'failed') {
+    const isDone = v.kind === 'met'
     await end(
       $,
       current,
-      `✅ "${current.label}" is done on ${current.host}: ${v.detail}\n` +
+      (isDone ? `✅ "${current.label}" is done on ${current.host}: ${v.detail}\n` : `❌ "${current.label}" failed on ${current.host}: ${v.detail}\n`) +
         `Seen${v.hostTime ? ` at host clock ${v.hostTime}` : ''} after ${waited(now)} of waiting, ${current.checks + 1} checks. (remote-wait ${current.id})` +
+        tailText(current, v.log) +
         (current.then ? `\nYour note from when you started it: ${current.then}` : ''),
-      'done',
+      isDone ? 'done' : 'error',
     )
     return
   }
@@ -253,6 +297,8 @@ async function start($: EngineInterface, i: Input) {
   if (host.startsWith('-')) return { deny: '`host` cannot start with "-".' }
   const condition = conditionOf(i)
   if (typeof condition === 'string') return { deny: condition }
+  const log = logOf(i, condition)
+  if (typeof log === 'string') return { deny: log }
   const every = Math.max(15, Math.min(3600, typeof i.every_seconds === 'number' ? Math.round(i.every_seconds) : 60))
   const hours = Math.max(0.05, Math.min(72, typeof i.timeout_hours === 'number' ? i.timeout_hours : 12))
   const now = await $.clock.now()
@@ -263,6 +309,7 @@ async function start($: EngineInterface, i: Input) {
     host,
     condition,
     ...(str(i.then) ? { then: str(i.then) } : {}),
+    ...(log ? { log } : {}),
     everyMs: every * 1000,
     startedAt: now,
     deadline: now + hours * 3_600_000,
@@ -276,8 +323,9 @@ async function start($: EngineInterface, i: Input) {
       condition.kind === 'process_exits' && condition.pattern
         ? ' If you expected that job to be running, the pattern matches no process now: check it.'
         : ''
-    return text(`Not waiting: it already holds. On ${host}, ${v.detail}${at(v.hostTime)}.${hint}`)
+    return text(`Not waiting: it already holds. On ${host}, ${v.detail}${at(v.hostTime)}.${hint}${tailText(w, v.log)}`)
   }
+  if (v.kind === 'failed') return text(`Not waiting: ${v.detail}${at(v.hostTime)}.${tailText(w, v.log)}`)
   if (v.kind === 'no_answer' && v.isPermanent) {
     return text(`Not waiting: ${host} refused the check, and trying again will not help: ${v.note}`)
   }
@@ -285,7 +333,7 @@ async function start($: EngineInterface, i: Input) {
   await update($, waits, list => [...list, first])
   const now_ =
     v.kind === 'not_yet'
-      ? `Now: ${first.lastNote}${at(v.hostTime)}.`
+      ? `Now: ${stateOf(first)}${at(v.hostTime)}.`
       : v.kind === 'problem'
         ? `The first check could not judge: ${v.note}. The wait goes on; cancel it if that will not change.`
         : `The first check got no answer: ${v.note}. The wait goes on and reconnects at each check; cancel it if the host is wrong.`
@@ -300,7 +348,7 @@ function listText(list: RemoteWait[], now: number): string {
   if (list.length === 0) return 'No waits.'
   return list
     .map(w => {
-      const state = w.failingSince !== undefined ? `failing for ${duration(now - w.failingSince)}: ${w.failNote}` : w.lastNote ?? 'not checked yet'
+      const state = w.failingSince !== undefined ? `failing for ${duration(now - w.failingSince)}: ${w.failNote}` : stateOf(w)
       return `${w.id} "${w.label}" on ${w.host}: ${describe(w.condition)}; ${duration(now - w.startedAt)} so far, ${w.checks} checks; ${state}`
     })
     .join('\n')
@@ -370,7 +418,7 @@ export const register: Register = on => {
           const failing = w.failingSince !== undefined
           const state = failing
             ? `no usable answer for ${duration(now - (w.failingSince ?? now))}: ${w.failNote}`
-            : (w.lastNote ?? 'first check…')
+            : stateOf(w)
           const nextIn = Math.max(0, Math.ceil((w.nextAt - now) / 1000))
           return (
             <Box gap="sm">
