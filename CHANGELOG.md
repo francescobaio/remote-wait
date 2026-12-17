@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `slurm_job`: wait for a SLURM job or array to end. COMPLETED wakes Claude as done; FAILED, TIMEOUT, OUT_OF_MEMORY, CANCELLED and the like as failed. The job's output file is followed as its log. Checked in CI against SLURM in a container.
 - `log`: any wait can follow the job's log. Its newest line shows on the line above the prompt, and its last 20 lines come with the message when the wait ends.
 - `error_regex`: a new line of that log matching it ends the wait at once, with a ❌ message.
 - A process wait that matches several processes names one of them.

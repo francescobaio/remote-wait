@@ -49,7 +49,7 @@ node --experimental-strip-types tools/try-check.mts gpu-box \
   '[["gpus", {"kind": "gpu_free"}], ["job", {"kind": "process_exits", "pattern": "train\\.py"}]]'
 ```
 
-It needs Node 22.6 or newer. Please try a change to a script on both a Linux host and macOS
+`docker:<container>` in place of a host runs the checks in a container: CI uses it for `tools/ci-slurm.sh`, against SLURM in `nathanhess/slurm:base-root`. It needs Node 22.6 or newer. Please try a change to a script on both a Linux host and macOS
 (`local` on a Mac is enough). The scripts must stay plain POSIX `sh`, because the host may have
 nothing else.
 
