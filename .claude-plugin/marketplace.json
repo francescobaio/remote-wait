@@ -1,6 +1,6 @@
 {
   "name": "remote-wait",
-  "description": "Claude waits for jobs on remote machines and is woken when they finish",
+  "description": "Claude waits for jobs on remote machines and SLURM clusters, and is woken when they finish",
   "owner": {
     "name": "Francesco Baiocchi"
   },

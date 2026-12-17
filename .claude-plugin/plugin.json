@@ -1,7 +1,7 @@
 {
   "name": "remote-wait",
-  "version": "0.1.0",
-  "description": "Claude waits for a job on a remote machine (a process ends, a file appears, a log line, free GPUs, any command) and is woken when it happens",
+  "version": "0.2.0",
+  "description": "Claude waits for jobs on remote machines (a SLURM job, a process, a log line, a file, free GPUs, any command) and is woken when they finish",
   "author": {
     "name": "Francesco Baiocchi",
     "url": "https://github.com/francescobaio"
@@ -11,6 +11,8 @@
   "keywords": [
     "ssh",
     "remote",
+    "slurm",
+    "hpc",
     "wait",
     "training",
     "gpu",
