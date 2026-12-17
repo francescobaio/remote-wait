@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - The `remote-jobs` skill: how to start a job on a remote machine so that it outlives the ssh connection, submit to SLURM, choose `error_regex`, and what to do when woken. Claude loads it by itself.
 
