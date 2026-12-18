@@ -37,6 +37,22 @@ jobs:
           out=$(node --experimental-strip-types tools/try-check.mts local '[["log", {"kind": "log_matches", "path": "/tmp/train.log", "regex": "RUN COMPLETE"}], ["file", {"kind": "file_exists", "path": "~"}], ["none", {"kind": "process_exits", "pattern": "no_such_job_xyz"}], ["cmd", {"kind": "command_succeeds", "command": "true"}]]')
           echo "$out"
           test "$(echo "$out" | grep -c '"kind":"met"')" -eq 4
+      - name: The built remote-wait command is up to date
+        run: sh tools/build-cli.sh && git diff --exit-code cli/remote-wait.mjs
+      - name: Run the remote-wait command in this runner's shell
+        run: |
+          rw() { cli/remote-wait "$@"; }
+          printf 'epoch 1\nRUN COMPLETE\n' > /tmp/ok.log
+          rw log /tmp/ok.log 'RUN COMPLETE' on local; test $? -eq 0
+          (sleep 20; printf 'epoch 1\ntorch.OutOfMemoryError: CUDA out of memory.\n' > /tmp/crash.log) &
+          set +e
+          out=$(rw log /tmp/crash.log 'RUN COMPLETE' on local --error 'Traceback|out of memory' --every 15 -- say why)
+          code=$?
+          set -e
+          echo "$out"
+          test $code -eq 1
+          echo "$out" | grep -q '^FAILED: .*CUDA out of memory'
+          echo "$out" | grep -q 'Note from when it started: say why'
 
   slurm:
     name: Real checks against SLURM

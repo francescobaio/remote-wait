@@ -151,6 +151,27 @@ Keep Claude Code open and the computer awake: the checks run inside Claude Code.
 
 Each works on any machine you can ssh into, or on your own machine with `on local`.
 
+## Other agents and herdr
+
+The same checks also come as a plain command, `remote-wait`, for other coding agents and for Claude Code without the mod. It takes the words of `/wait`, checks the same way, and exits when the wait ends: 0 done, 1 failed, 2 gave up, 3 cannot check. Its last lines say what happened, with the end of the job's log and your note.
+
+For now it runs from a copy of this repository, with Node 16 or later:
+
+```bash
+git clone https://github.com/francescobaio/remote-wait ~/remote-wait
+~/remote-wait/cli/remote-wait --help
+```
+
+Start it in the background, so the terminal stays free. In [herdr](https://herdr.dev), from the agent's terminal:
+
+```bash
+hc run --bg --name training ~/remote-wait/cli/remote-wait slurm 48213 on cluster --error 'Traceback|out of memory' -- read the scores
+```
+
+herdr starts it with its own environment, not the agent's, so give the full path.
+
+When it exits, herdr types its last lines into the agent that started it, and the agent wakes up. Any agent that is told when its background commands end works the same way: it starts `remote-wait` in the background and ends its turn.
+
 ## Why not just ask Claude for a loop?
 
 Claude can wait for a remote job without this mod. It writes a loop and runs it in the background, like this one:

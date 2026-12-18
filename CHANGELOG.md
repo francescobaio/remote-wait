@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `remote-wait`, the same checks as a command for other coding agents and herdr: the words of `/wait`, exit codes 0 done, 1 failed, 2 gave up, 3 cannot check. Built into one JavaScript file that runs on Node 16 or later. A path the local shell turned from `~/...` into a local one is read under the remote home again; a job that has ended with an error line at the end of its log is a failure; and "done" says when the followed log was never found.
+- Fixed: an error line in a followed log that did not exist when the wait started, written before the next check, was missed.
+
 ## 0.3.0
 
 - The `remote-jobs` skill: how to start a job on a remote machine so that it outlives the ssh connection, submit to SLURM, choose `error_regex`, and what to do when woken. Claude loads it by itself.
