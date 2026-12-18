@@ -2,8 +2,9 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { RemoteWait, RemoteWaitCondition, RemoteWaitLog } from '../types'
-import { describe, duration, judge, script, type LogSeen, type Verdict } from './checks'
+import { argvFor, describe, duration, judge, script, tailLines, type LogSeen, type Verdict } from './checks'
 import { parseWait, WAIT_USAGE } from './commands'
+import { conditionOf, KINDS, logOf, str, type Input } from './input'
 
 const waits = atom({ plugin: 'remote-wait', key: 'waits' } as const, [] as RemoteWait[])
 const seq = atom({ plugin: 'remote-wait', key: 'seq' } as const, 0)
@@ -16,21 +17,6 @@ const TICK_MS = 5_000
 const CHECK_TIMEOUT_MS = 120_000
 /** After this long without a usable answer, the person and the session hear of it, once. */
 const FAILING_ALERT_MS = 30 * 60_000
-
-const SSH = [
-  'ssh',
-  '-T',
-  '-o', 'BatchMode=yes',
-  '-o', 'ConnectTimeout=20',
-  '-o', 'ServerAliveInterval=15',
-  '-o', 'ServerAliveCountMax=2',
-]
-
-function argvFor(host: string): string[] {
-  return host === 'local' ? ['sh', '-s'] : [...SSH, host, 'sh -s']
-}
-
-const KINDS = ['process_exits', 'file_exists', 'log_matches', 'gpu_free', 'command_succeeds', 'slurm_job'] as const
 
 const WAIT_DESCRIPTION = [
   'Wait for something on a remote machine (over ssh) or on this one, without polling it yourself.',
@@ -86,80 +72,6 @@ const WAIT_SCHEMA = {
   required: ['host', 'kind', 'label'],
 }
 
-type Input = Record<string, unknown>
-
-function str(v: unknown): string | undefined {
-  return typeof v === 'string' && v.trim() !== '' ? v : undefined
-}
-
-function regexError(source: string): string | undefined {
-  try {
-    new RegExp(source)
-    return undefined
-  } catch (err) {
-    return err instanceof Error ? err.message : String(err)
-  }
-}
-
-/** The condition the input asks for, or why it can't be one. */
-export function conditionOf(i: Input): RemoteWaitCondition | string {
-  switch (i.kind) {
-    case 'process_exits': {
-      const pattern = str(i.pattern)
-      const pid = typeof i.pid === 'number' && Number.isInteger(i.pid) && i.pid > 0 ? i.pid : undefined
-      if (!pattern && pid === undefined) return 'process_exits needs `pattern` or `pid`.'
-      if (pattern && pid !== undefined) return 'process_exits takes `pattern` or `pid`, not both.'
-      if (pattern) {
-        const bad = regexError(pattern)
-        return bad ? `\`pattern\` is not a valid regex: ${bad}` : { kind: 'process_exits', pattern }
-      }
-      return { kind: 'process_exits', pid }
-    }
-    case 'file_exists': {
-      const path = str(i.path)
-      return path ? { kind: 'file_exists', path } : 'file_exists needs `path`.'
-    }
-    case 'log_matches': {
-      const path = str(i.path)
-      const regex = str(i.regex)
-      if (!path || !regex) return 'log_matches needs `path` and `regex`.'
-      const bad = regexError(regex)
-      if (bad) return `\`regex\` is not a valid regex: ${bad}`
-      return i.only_new === true ? { kind: 'log_matches', path, regex, only_new: true } : { kind: 'log_matches', path, regex }
-    }
-    case 'gpu_free': {
-      const gpus = Array.isArray(i.gpus) ? i.gpus.filter((g): g is number => Number.isInteger(g) && (g as number) >= 0) : undefined
-      const max = typeof i.max_memory_mb === 'number' && i.max_memory_mb >= 0 ? Math.round(i.max_memory_mb) : undefined
-      return {
-        kind: 'gpu_free',
-        ...(gpus && gpus.length > 0 ? { gpus } : {}),
-        ...(max !== undefined ? { max_memory_mb: max } : {}),
-      }
-    }
-    case 'command_succeeds': {
-      const command = str(i.command)
-      return command ? { kind: 'command_succeeds', command } : 'command_succeeds needs `command`.'
-    }
-    case 'slurm_job': {
-      const id = typeof i.job_id === 'number' ? String(i.job_id) : str(i.job_id)?.trim()
-      if (!id || !/^\d+(_\d+)?$/.test(id)) return 'slurm_job needs `job_id`, a SLURM job id such as 48213 or 48213_7.'
-      return { kind: 'slurm_job', job_id: id }
-    }
-    default:
-      return `kind must be one of ${KINDS.join(', ')}.`
-  }
-}
-
-/** The log the input asks to follow, or why it can't be one. */
-export function logOf(i: Input, condition: RemoteWaitCondition): RemoteWaitLog | undefined | string {
-  const path = str(i.log) ?? (condition.kind === 'log_matches' ? condition.path : undefined)
-  const errorRegex = str(i.error_regex)
-  if (errorRegex === undefined) return path ? { path } : undefined
-  if (!path) return '`error_regex` needs `log`: the file to look for errors in.'
-  const bad = regexError(errorRegex)
-  return bad ? `\`error_regex\` is not a valid regex: ${bad}` : { path, error_regex: errorRegex }
-}
-
 async function check($: EngineInterface, w: RemoteWait): Promise<Verdict> {
   const offset = w.condition.kind === 'log_matches' ? (w.offset ?? (w.condition.only_new ? -1 : 0)) : 0
   const logOffset = w.logOffset ?? -1
@@ -193,10 +105,7 @@ function withLog(w: RemoteWait, seen: LogSeen | undefined): RemoteWait {
 
 /** The followed log's last lines, for a message that ends a wait. */
 function tailText(w: RemoteWait, seen: LogSeen | undefined): string {
-  if (!w.log || !seen) return ''
-  if (seen.isMissing) return `\n${w.log.path} is not there.`
-  if (seen.tail.length === 0) return `\n${w.log.path} is empty.`
-  return `\nLast lines of ${w.log.path}:\n${seen.tail.map(l => `  ${l}`).join('\n')}`
+  return w.log ? tailLines(w.log.path, seen) : ''
 }
 
 /** What the band and wait_list say a wait is at. */
