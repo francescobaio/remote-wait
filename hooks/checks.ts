@@ -217,7 +217,8 @@ export function judge(
 /** What the answer shows of the followed log. */
 function seenLog(log: RemoteWaitLog, get: (key: string) => string | undefined, all: (key: string) => string[], logOffset: number): LogSeen {
   const size = Number(get('lsize') ?? '-1')
-  if (size < 0) return { tail: [], isMissing: true, ...(logOffset >= 0 ? { offset: logOffset } : {}) }
+  // A log that is not there yet: whatever it holds when it appears is new.
+  if (size < 0) return { tail: [], isMissing: true, offset: Math.max(logOffset, 0) }
   // Past TAIL_BYTES the first piece is the end of a cut line.
   const pieces = size > TAIL_BYTES ? all('lt').slice(1) : all('lt')
   const tail = pieces

@@ -189,6 +189,20 @@ test("a job's log shows on the band, and its last lines come when the job ends",
   expect(w.prompts[0]).toContain('Your note from when you started it: plot it')
 })
 
+test('a log that is not there yet is read from its start once it appears', async ($, on) => {
+  const w = await world($, on, [
+    ok(`${MARK} lsize -1`, ...running),
+    ok(...logPart(120, ['epoch 1', 'Traceback (most recent call last):'], [0, 120], ['epoch 1', 'Traceback (most recent call last):']), ...running),
+  ])
+  const started = await wait($, { host: 'vm', kind: 'process_exits', pattern: 'train\\.py', log: 'run.log', error_regex: 'Traceback', label: 'train' })
+  expect(started).toContain('⏳ Waiting (w1)')
+  await w.clock.advance(60_000)
+  // Everything in a log that appeared after the wait started is new.
+  expect(w.scripts[1]).toMatch(/^o=0$/m)
+  expect(w.prompts).toHaveLength(1)
+  expect(w.prompts[0]).toContain('❌ "train" failed on vm: run.log has the line: Traceback (most recent call last):')
+})
+
 test('a new error line in the log ends the wait at once', async ($, on) => {
   const w = await world($, on, [
     ok(...logPart(500, ['Traceback (an old one)', 'epoch 1'], [500, 0]), ...running),
