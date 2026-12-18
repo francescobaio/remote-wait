@@ -217,7 +217,8 @@ export function judge(
 /** What the answer shows of the followed log. */
 function seenLog(log: RemoteWaitLog, get: (key: string) => string | undefined, all: (key: string) => string[], logOffset: number): LogSeen {
   const size = Number(get('lsize') ?? '-1')
-  if (size < 0) return { tail: [], isMissing: true, ...(logOffset >= 0 ? { offset: logOffset } : {}) }
+  // A log that is not there yet: whatever it holds when it appears is new.
+  if (size < 0) return { tail: [], isMissing: true, offset: Math.max(logOffset, 0) }
   // Past TAIL_BYTES the first piece is the end of a cut line.
   const pieces = size > TAIL_BYTES ? all('lt').slice(1) : all('lt')
   const tail = pieces
@@ -436,4 +437,27 @@ export function describe(condition: RemoteWaitCondition): string {
     case 'slurm_job':
       return `SLURM job ${condition.job_id} ends`
   }
+}
+
+/** How a check reaches its host: ssh, one connection per check, never asking anything. */
+export const SSH = [
+  'ssh',
+  '-T',
+  '-o', 'BatchMode=yes',
+  '-o', 'ConnectTimeout=20',
+  '-o', 'ServerAliveInterval=15',
+  '-o', 'ServerAliveCountMax=2',
+]
+
+/** The command that runs a check's script on `host` (`local`: this machine). */
+export function argvFor(host: string): string[] {
+  return host === 'local' ? ['sh', '-s'] : [...SSH, host, 'sh -s']
+}
+
+/** A followed log's last lines, for a message that ends a wait. */
+export function tailLines(path: string, seen: LogSeen | undefined): string {
+  if (!seen) return ''
+  if (seen.isMissing) return `\n${path} is not there.`
+  if (seen.tail.length === 0) return `\n${path} is empty.`
+  return `\nLast lines of ${path}:\n${seen.tail.map(l => `  ${l}`).join('\n')}`
 }

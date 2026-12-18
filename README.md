@@ -76,6 +76,8 @@ out of GPU memory at epoch 5. `--error` catches the traceback at the next check,
   costs one check, not the wait.
 - **Nothing to install on the server.** If you can `ssh` into it, it works: GPU boxes, cloud VMs, cluster login
   nodes, or your own machine.
+- **Not only for Claude Code.** The same wait comes as a plain command that exits when the job ends, so
+  [herdr](https://herdr.dev) and other agent tools can wake their agent with it ([how](#install)).
 
 ## Install
 
@@ -89,6 +91,16 @@ Answer `y`, pick a scope (user, to have it in every project), and it is active a
 
 You also need ssh with a key to each machine: `ssh <your-server> true` must work without asking for a password.
 For SLURM, `scontrol` must be on the machine you ssh to, usually the login node.
+
+For other agents, clone the repository (Node 16 or later) and start the command in the background. It takes the
+words of `/wait` and exits 0 done, 1 failed, 2 gave up, 3 cannot check. In herdr, from the agent's terminal:
+
+```bash
+git clone https://github.com/francescobaio/remote-wait ~/remote-wait
+hc run --bg ~/remote-wait/cli/remote-wait slurm 48213 on cluster --error 'Traceback|out of memory' -- read the scores
+```
+
+When it ends, herdr types its last lines into the agent, which wakes up.
 
 ## Use
 
